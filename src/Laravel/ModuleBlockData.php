@@ -261,7 +261,8 @@ final class ModuleBlockData
     /**
      * The form of a `newsletterSignup` block: `{action, anchor, list, flash, preview}`. `list` is the block's list id, encrypted with the app
      * key so a visitor cannot point the form at another list. Null when the newsletter route is not registered (`content.newsletter.enabled`
-     * off and no `Content::newsletterRoutes()`), so the block never shows a form that cannot be sent.
+     * off and no `Content::newsletterRoutes()`) and when the project has the `newsletter` module off (read from the cached project info), so
+     * the block never shows a form that cannot be sent.
      *
      * @param array<string, mixed> $block
      * @return array{action: string, anchor: string, key: string, list: string, flash: ?array<string, mixed>, preview: bool}|null
@@ -270,6 +271,19 @@ final class ModuleBlockData
     {
         if (!Route::has('content.newsletter')) {
             self::log('newsletterSignup', 'route', 'info', 'The newsletter route is not registered: the newsletterSignup block renders nothing.');
+
+            return null;
+        }
+
+        try {
+            $modules = app(ContentClient::class)->getProject(['cache' => true])['modules'] ?? null;
+        } catch (Throwable $e) {
+            return self::failed('newsletterSignup', $e);
+        }
+
+        // Only a module list that is present and lacks `newsletter` counts as off; an answer without a list says nothing.
+        if (is_array($modules) && !in_array('newsletter', $modules, true)) {
+            self::log('newsletterSignup', 'module_disabled', 'info', 'The newsletter module is off: the newsletterSignup block renders nothing.');
 
             return null;
         }

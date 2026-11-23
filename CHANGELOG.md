@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The default `newsletterSignup` block view renders nothing while the project's `newsletter` module is off (it read only whether the SDK's newsletter route exists, so a page could show a form that the Hub would refuse). The modules come from the cached `getProject()` answer; a Hub error also renders nothing, like the other module blocks.
 - The default client IP (`X-FSC-Client-Ip` with a server token) now reads the visitor header the site's proxy sets (`content.forms.ip_header`,
   default `cf-connecting-ip`, env `FSC_IP_HEADER`) when it holds a valid IP, else `request()->ip()`. Behind Cloudflare and Traefik the request IP
   could be a proxy hop, so all visitors of a shop shared one per-visitor limit at the Hub.

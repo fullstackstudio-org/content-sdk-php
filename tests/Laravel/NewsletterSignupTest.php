@@ -63,7 +63,30 @@ final class NewsletterSignupTest extends LaravelTestCase
         self::assertMatchesRegularExpression('/name="list" value="([^"]+)"/', $html);
         preg_match('/name="list" value="([^"]+)"/', $html, $found);
         self::assertSame(self::LIST_ID, Crypt::decryptString(html_entity_decode($found[1])));
-        self::assertSame([], $this->http->requests, 'rendering never calls the Hub');
+        self::assertCount(1, $this->http->requests, 'rendering only reads the project info, never subscribes');
+        self::assertStringEndsWith('/api/v1/project', $this->http->last()->url);
+    }
+
+    public function testWithTheNewsletterModuleOffTheBlockRendersNothing(): void
+    {
+        $this->http->always(FakeTransport::json(['project' => ['name' => 'Site'], 'modules' => ['pages', 'forms']]));
+
+        self::assertStringNotContainsString('fsc-block--newsletterSignup', $this->render([['id' => 'nb1', 'type' => 'newsletterSignup', 'heading' => 'Blijf op de hoogte']]));
+        self::assertStringNotContainsString('<form', $this->render([['id' => 'nb1', 'type' => 'newsletterSignup']]));
+    }
+
+    public function testWithTheNewsletterModuleOnTheBlockRendersTheForm(): void
+    {
+        $this->http->always(FakeTransport::json(['project' => ['name' => 'Site'], 'modules' => ['pages', 'newsletter']]));
+
+        self::assertStringContainsString('fsc-block--newsletterSignup', $this->render([['id' => 'nb1', 'type' => 'newsletterSignup']]));
+    }
+
+    public function testAHubErrorWhileReadingTheModulesRendersNothing(): void
+    {
+        $this->http->always(FakeTransport::json(['error' => ['code' => 'internal_error', 'message' => 'x']], 500));
+
+        self::assertStringNotContainsString('fsc-block--newsletterSignup', $this->render([['id' => 'nb1', 'type' => 'newsletterSignup']]));
     }
 
     public function testThePreviewDisablesTheForm(): void
