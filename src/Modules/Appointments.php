@@ -95,6 +95,8 @@ final class Appointments
     // --- Agenda management (server token, `appointments:write`) ---------------------------------------------------------------
 
     /**
+     * Needs `appointments:write` even though it only reads: bookings hold customer data (name, e-mail, phone).
+     *
      * @param array{status?: string, service?: string, resource?: string, from?: string, to?: string, q?: string, page?: int, limit?: int} $params
      * @param array<string, mixed> $options
      * @return array<string, mixed> `appointments`, `page`, `limit`, `total`
@@ -180,7 +182,7 @@ final class Appointments
         return $this->ctx->write('DELETE', '/appointments/resources/' . ModuleContext::seg($id), null, $options);
     }
 
-    /** @param array<string, mixed> $options @return list<array<string, mixed>> */
+    /** Server token with `appointments:read` (no personal data). @param array<string, mixed> $options @return list<array<string, mixed>> */
     public function listRules(array $options = []): array
     {
         return $this->ctx->execute(['path' => '/appointments/rules', 'options' => $options])->data['rules'] ?? [];
@@ -204,7 +206,7 @@ final class Appointments
         return $this->ctx->write('DELETE', '/appointments/rules/' . ModuleContext::seg($id), null, $options);
     }
 
-    /** @param array{includePast?: bool} $params @param array<string, mixed> $options @return list<array<string, mixed>> */
+    /** Server token with `appointments:read` (no personal data). @param array{includePast?: bool} $params @param array<string, mixed> $options @return list<array<string, mixed>> */
     public function listExceptions(array $params = [], array $options = []): array
     {
         return $this->ctx->execute(['path' => '/appointments/exceptions', 'query' => Arr::pick($params, ['includePast']), 'options' => $options])->data['exceptions'] ?? [];
