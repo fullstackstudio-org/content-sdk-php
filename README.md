@@ -1,6 +1,6 @@
 # fullstackstudio/content (PHP)
 
-PHP SDK for [FullStack Hub](https://content.fullstackstudio.nl): a typed-by-convention client for `/api/v1`, a tag-based read cache,
+PHP SDK for [FullStack Hub](https://hub.fullstackstudio.nl): a typed-by-convention client for `/api/v1`, a tag-based read cache,
 webhook verification and a Laravel integration.
 
 - PHP 8.2 or newer, `ext-curl` and `ext-json`. No other runtime dependency: Laravel, PSR-18 and PSR-16 are optional.
@@ -240,7 +240,7 @@ The same building blocks as the React subpath of the JS SDK, as Blade components
 `fsc-*` class names of the optional stylesheet:
 
 ```bash
-php artisan vendor:publish --tag=content-assets   # public/vendor/content/content.css (identical to the JS SDK's styles.css)
+php artisan vendor:publish --tag=content-assets   # public/vendor/content/content.css (optional: the page blocks print their own inline copy, see AGENTS.md A18)
 php artisan vendor:publish --tag=content-views    # optional: copy every view to resources/views/vendor/content to edit them
 ```
 
@@ -270,7 +270,7 @@ php artisan vendor:publish --tag=content-views    # optional: copy every view to
   **Override a block type** with a view of your own, per call (`:views="['articleList' => 'blocks.articles']"`) or globally in `config/content.php`
   (`'blocks' => ['articleList' => 'blocks.articles']`; `'unknown'` handles types without a view). Your view receives `$block`, `$index`,
   `$baseUrl` and `$resolve($mediaId)` (media info or null). To restyle a default view instead, publish the views.
-  In a portal preview (see "Portal preview" below) each block is wrapped in `<div data-fsc-block style="display:contents">`.
+  In a portal preview (see "Portal preview" below) each block is wrapped in `<div data-fsc-block data-fsc-block-type data-fsc-block-default data-fsc-layouts style="display:contents">`.
 - **`image`** renders `<img>` with a `srcset` of Content's on-demand variants (png, jpeg, still webp; widths 320-1920, never upscaled) and `sizes`
   (default `100vw`). `formats="avif,webp"` renders a `<picture>`. `alt` defaults to the media record's alt; `alt=""` marks a decorative image;
   `:eager="true"` for the image above the fold. Gif, svg and other types render the original without `srcset`.
@@ -280,8 +280,8 @@ php artisan vendor:publish --tag=content-views    # optional: copy every view to
   redirects to the checkout (a `choice` amount is entered in euros and sent as cents). With a Turnstile site key the widget is rendered (that needs
   JavaScript; without a token the submit is refused with a message). A `file` field renders as `<input type="file">` (`accept` from the field's allowed
   types, `name[]` + `multiple` when it takes several files) and the `<form>` gets `enctype="multipart/form-data"`; the route forwards the uploads.
-  The route is opt-in and needs the `web` middleware group (session and CSRF): set `FSC_FORMS_ENABLED=true` or call `Content::formRoutes()`
-  (`POST content/forms/{key}`, name `content.form`). `locale` (`en`/`nl`, default `content.forms.locale` or the app locale) and `:labels="[...]"` change the
+  The route is registered by default and needs the `web` middleware group (session and CSRF); `FSC_FORMS_ENABLED=false` switches it off (then call `Content::formRoutes()`)
+  (`POST content/forms/{key}`, name `content.form`). `locale` (`en`/`nl`, default `content.forms.locale`, then the page locale, then the app locale, then `nl`; Laravel's default `en` counts as not set) and `:labels="[...]"` change the
   texts. The visitor's IP is read from `content.forms.ip_header` (default `cf-connecting-ip`; set it to the header your proxy overwrites, or `null` to use
   the IP Laravel sees) and sent as `X-FSC-Client-Ip`, so Content's per-visitor limits work behind your server.
 
@@ -407,6 +407,16 @@ path). The response is `private, no-store`, `noindex`, without cookies, and fram
 server token, `FSC_PREVIEW_ENABLED=false` switches it off. Hide the cookie banner under `html[data-fsc-preview]` and never set `X-Frame-Options`
 outside PHP; `php artisan fsc:doctor` checks both. Details: `AGENTS.md`, A17.
 
+## Visitor pages on the site's own domain
+
+The Hub's pages for visitors (booking, cancel and calendar links, event signup and tickets, newsletter confirm, unsubscribe and manage links,
+support tickets and returns, invoice, privacy export and order downloads) are answered by the SDK on the site's own domain and forwarded to
+the Hub with the server token (`Laravel\Visitor\VisitorRoutes`, switch `FSC_AUTO_VISITOR_PAGES`, on by default). No site code, session or cookie
+is involved, and the paths `a/`, `e/`, `n/`, `t/`, `r/` and the file links are reserved. The Hub only puts links on the site's domain after
+it verified the site: it calls `GET /_fsc/x/verify?n=<nonce>` on `canonicalOrigin` and the SDK confirms with its server token. `php artisan
+fsc:doctor` checks that no route or middleware of the site shadows these paths, and `--online` shows the verification state. Details: `AGENTS.md`
+(A14).
+
 ## Example site
 
 `examples/laravel` is a small but real Laravel 13 site on this package (composer path repository): home, `/blog` and `/blog/{slug}` (published only, 404 for
@@ -441,7 +451,7 @@ then) and refuses to start without `APP_KEY`. Environment variables:
 | `APP_KEY` | required (`php artisan key:generate --show`) |
 | `FSC_SERVER_TOKEN` | server token (`fsc_srv_...`) |
 | `FSC_WEBHOOK_SECRET` | secret of the webhook you created in the admin; the webhook URL is `https://<site>/content/webhook` |
-| `FSC_API_URL` | defaults to `https://content.fullstackstudio.nl` |
+| `FSC_API_URL` | defaults to `https://hub.fullstackstudio.nl` |
 | `FSC_UPLOAD_MAX_MB` | largest request body in MB for form uploads, default `20` (1-55). Sets nginx `client_max_body_size`, PHP `upload_max_filesize` and `post_max_size`, and `memory_limit` to 64 + 3× this value (the SDK holds the files in memory). Content allows 25 MB per file and 50 MB per submission; above 20, also raise the pod's memory limit. |
 
 Optional: `FSC_IP_HEADER`, `FSC_CACHE_TTL`, `CACHE_STORE=redis` (the default file cache is per container, so with several replicas the webhook only

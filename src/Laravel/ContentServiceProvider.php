@@ -9,6 +9,7 @@ use FullStackStudio\Content\Cache\LaravelStore;
 use FullStackStudio\Content\Cache\VersionedTagCache;
 use FullStackStudio\Content\ClientOptions;
 use FullStackStudio\Content\ContentClient;
+use FullStackStudio\Content\Laravel\Auto\Auto;
 use FullStackStudio\Content\Laravel\Console\AgentsCommand;
 use FullStackStudio\Content\Laravel\Console\DoctorCommand;
 use FullStackStudio\Content\Laravel\Errors\ErrorReporter;
@@ -35,6 +36,7 @@ final class ContentServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__ . '/../../config/content.php', 'content');
+        Auto::register($this->app);
 
         $this->app->singleton(ContentCache::class, function ($app): ContentCache {
             $store = $app['config']->get('content.cache.store');
@@ -70,6 +72,9 @@ final class ContentServiceProvider extends ServiceProvider
         // The `html` blocks of one request: their CSP sources and whether the loader and the frame sizer are printed (Octane safe).
         $this->app->scoped(HtmlBlock::class, static fn (): HtmlBlock => new HtmlBlock());
 
+        // The Hub connection of the visitor page proxy (section 8 of the plan); tests bind a fake.
+        $this->app->bindIf(\FullStackStudio\Content\Laravel\Visitor\Upstream::class, \FullStackStudio\Content\Laravel\Visitor\CurlUpstream::class);
+
         $this->app->singleton(Errors::class, fn ($app): Errors => new Errors($app));
         $this->app->singleton(ErrorReporter::class, fn ($app): ErrorReporter => new ErrorReporter($app, $app->make(Errors::class)));
     }
@@ -99,10 +104,15 @@ final class ContentServiceProvider extends ServiceProvider
 
         $this->publishes([__DIR__ . '/../../resources/assets/content.css' => $this->app->publicPath('vendor/content/content.css')], 'content-assets');
         $this->publishes([__DIR__ . '/../../resources/views' => $this->app->resourcePath('views/vendor/content')], 'content-views');
+        $this->publishes([__DIR__ . '/../../resources/views/partials/banner.blade.php' => $this->app->resourcePath('views/vendor/content/partials/banner.blade.php')], 'content-consent');
 
         if ($this->app->runningInConsole()) {
-            $this->commands([AgentsCommand::class, DoctorCommand::class]);
+            $this->commands([AgentsCommand::class, DoctorCommand::class, Console\InstallCommand::class]);
         }
+
+        // The Hub's visitor pages (`/a/...`, `/e/...`, `/n/...`, `/t/...`, `/r/...` and the file links): here in `boot()`, before the site's
+        // route files, so a site catch-all does not shadow them (plan decision V2).
+        \FullStackStudio\Content\Laravel\Visitor\VisitorRoutes::register($this->app);
 
         if ($this->app['config']->get('content.webhook.enabled')) {
             self::registerWebhookRoute();
@@ -117,6 +127,12 @@ final class ContentServiceProvider extends ServiceProvider
         }
 
         self::registerHtmlBlockRoute();
+        \FullStackStudio\Content\Laravel\Site\ConsentController::registerRoutes();
+        \FullStackStudio\Content\Laravel\Auto\AutoRoutes::register($this->app);
+        foreach (\FullStackStudio\Content\Laravel\Site\SiteViews::publishable() as $tag => $paths) { $this->publishes($paths, $tag); }
+        \FullStackStudio\Content\Laravel\Auto\AutoErrors::register($this->app, fn (array $paths, string $tag) => $this->publishes($paths, $tag));
+        \FullStackStudio\Content\Laravel\Sitemap::registerRouteMacro();
+        \FullStackStudio\Content\Laravel\Auto\AutoPlatform::register($this->app);
 
         if ($this->app['config']->get('content.analytics.enabled', true)) {
             self::registerAnalyticsRoutes();
@@ -167,6 +183,9 @@ final class ContentServiceProvider extends ServiceProvider
             });
         }
 
+        // Preconnect to the Hub and the SDK version header on successful HTML pages (each can be switched off in `content.response_headers`).
+        $this->app->make(HttpKernel::class)->pushMiddleware(ContentResponseHeaders::class);
+
         // Newsletter click links (`?fscn=`): a no-op unless `content.intelligence.enabled` is on and the parameter is present.
         $this->app->make(HttpKernel::class)->pushMiddleware(NewsletterClickLink::class);
 
@@ -193,6 +212,31 @@ final class ContentServiceProvider extends ServiceProvider
                     });
                 }
             });
+        }
+
+        if (\FullStackStudio\Content\Laravel\Auto\Auto::on('visitor_pages')) {
+            self::registerVisitorProxyHooks();
+        }
+    }
+
+    /**
+     * The visitor page proxy outside its controller: the Hub's headers are the last word over every site middleware and no cookie leaves a
+     * proxied response (registered last, so this listener runs after the other `RequestHandled` listeners), and Laravel's `TrimStrings` and
+     * `ConvertEmptyStringsToNull` leave these requests alone, so a multipart form reaches the Hub as the visitor typed it.
+     */
+    private function registerVisitorProxyHooks(): void
+    {
+        $this->app['events']->listen(RequestHandled::class, static function (RequestHandled $event): void {
+            \FullStackStudio\Content\Laravel\Visitor\VisitorProxyController::finalize($event->request, $event->response);
+        });
+
+        // Static callbacks on the middleware classes, once per application boot (Laravel flushes them between tests).
+        $skip = static fn (Request $request): bool => \FullStackStudio\Content\Laravel\Visitor\VisitorRoutes::handles($request);
+
+        foreach ([\Illuminate\Foundation\Http\Middleware\TrimStrings::class, \Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull::class] as $middleware) {
+            if (class_exists($middleware) && method_exists($middleware, 'skipWhen')) {
+                $middleware::skipWhen($skip);
+            }
         }
     }
 

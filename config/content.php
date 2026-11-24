@@ -8,7 +8,7 @@ return [
      */
     'token' => env('FSC_SERVER_TOKEN'),
 
-    'base_url' => env('FSC_API_URL', 'https://content.fullstackstudio.nl'),
+    'base_url' => env('FSC_API_URL', 'https://hub.fullstackstudio.nl'),
 
     'timeout_ms' => (int) env('FSC_TIMEOUT_MS', 10_000),
 
@@ -20,6 +20,16 @@ return [
         'enabled' => (bool) env('FSC_CACHE_ENABLED', true),
         'store' => env('FSC_CACHE_STORE'),
         'ttl' => (int) env('FSC_CACHE_TTL', 3600),
+    ],
+
+    /*
+     * Headers the SDK adds to every successful HTML page (never JSON, redirects, the webhook, `/_fsc/*` or streamed responses).
+     * - `preconnect`: `Link: <Hub origin>; rel=preconnect`, because images and files load directly from the Hub.
+     * - `version`: `X-FSC-SDK: <SDK version>`, the version only.
+     */
+    'response_headers' => [
+        'preconnect' => (bool) env('FSC_PRECONNECT', true),
+        'version' => (bool) env('FSC_VERSION_HEADER', true),
     ],
 
     /*
@@ -45,10 +55,22 @@ return [
 
     /*
      * Replace the default view of a block type of `<x-content::page-blocks>`, e.g. 'articleList' => 'blocks.articles' (a view of your own that
-     * receives `$block`, `$index`, `$baseUrl` and `$resolve`). `unknown` renders block types this version does not know (default: skipped).
+     * receives `$block`, `$index`, `$baseUrl`, `$resolve`, `$layout`, `$tone` and `$look`). `unknown` renders block types this version does not know (default: skipped).
+     * `inline_styles` (env FSC_BLOCKS_INLINE_STYLES, default true): `<x-content::page-blocks>` prints the zero-specificity base CSS of the default
+     * views once per page. Set it to false only when the site loads the published `content.css` (`vendor:publish --tag=content-assets`).
      */
     'blocks' => [
+        'inline_styles' => env('FSC_BLOCKS_INLINE_STYLES', true),
         // 'articleList' => 'blocks.articles',
+    ],
+
+    /*
+     * The layouts a site's own block view implements (page builder v2), per block type: `'cta' => ['standard', 'split']`. The editor only offers
+     * what is listed here for a block rendered by a site view, and the view gets `$layout` (the resolved key, else the type's default),
+     * `$tone` and `$look` (class string for the block root). Default SDK views support every layout and need nothing here. Default: none.
+     */
+    'block_layouts' => [
+        // 'cta' => ['standard', 'split'],
     ],
 
     /*
@@ -101,17 +123,17 @@ return [
     'preview' => [
         'enabled' => (bool) env('FSC_PREVIEW_ENABLED', true),
         'path' => env('FSC_PREVIEW_PATH', '_fsc/p'),
-        'rate_limit' => (int) env('FSC_PREVIEW_RATE_LIMIT', 60),
+        'rate_limit' => (int) env('FSC_PREVIEW_RATE_LIMIT', 240),
         'page_path' => null,
     ],
 
     /*
-     * The form route behind `<x-content::form>`. Opt-in: set `enabled` to true, or call `Content::formRoutes()` yourself. The `web` group is
+     * The form route behind `<x-content::form>` and the `form` page block. On by default; set `enabled` to false (`FSC_FORMS_ENABLED=false`) to register it yourself with `Content::formRoutes()`. The `web` group is
      * needed for session and CSRF. `ip_header`: the header with the visitor's IP behind your proxy (Cloudflare sets `cf-connecting-ip`); only set
-     * a header your proxy overwrites, otherwise a visitor can spoof it. null = use the IP Laravel sees. `locale` null = the app locale.
+     * a header your proxy overwrites, otherwise a visitor can spoof it. null = use the IP Laravel sees. `locale` null = the page locale, then the app locale, then `nl` (Laravel's default `en` counts as not set: English sites set `FSC_FORMS_LOCALE=en`).
      */
     'forms' => [
-        'enabled' => (bool) env('FSC_FORMS_ENABLED', false),
+        'enabled' => (bool) env('FSC_FORMS_ENABLED', true),
         'path' => env('FSC_FORMS_PATH', 'content/forms'),
         'middleware' => ['web', 'throttle:20,1'],
         'ip_header' => env('FSC_IP_HEADER', 'cf-connecting-ip'),
@@ -286,5 +308,72 @@ return [
         'portal_url' => env('FSC_DEVMODE_PORTAL_URL', ''),
         'scripts' => [],
         'aliases' => [],
+    ],
+
+    /*
+     * Out of the box site: the SDK serves Hub pages, articles, legal documents, sitemap, robots and health by itself. Everything below is a
+     * default; a site only sets what differs (a sparse `auto` array in the app config is deep-merged over these defaults).
+     * A feature value is a bool, or an array with its own options where it has some (`articles`, `sitemap`); `false` switches it off.
+     * - `enabled` (env FSC_AUTO): master switch. Off = none of the features below is active.
+     * - `pages`, `articles`, `legal`, `sitemap`, `robots`, `health`, `redirects`, `errors`, `platform`, `consent` (env FSC_AUTO_<FEATURE>):
+     *   one switch per feature. Events follow `content.links.event`, not a switch of their own.
+     * - `trailing_slash` (env FSC_AUTO_TRAILING_SLASH, default false): build and canonicalise content URLs with a trailing slash, and 301
+     *   GET/HEAD page paths without one to the slashed form (global middleware, query kept). Skips `/`, files, `api`, `_fsc`, `content`,
+     *   `build`, `storage` and the visitor proxy paths (`a`, `e`, `n`, `t`, `r`). `trailing_slash_skip`: extra first path segments to skip.
+     * - `articles.category_segment`: path segment of a category list under the article parent (`/blog/categorie/<slug>`).
+     *   `articles.per_page`: page size of the article list.
+     * - `legal_paths`: path => legal document kind. Replaces the default list as a whole when the app sets it.
+     * - `sitemap.exclude`: path patterns (`*` wildcard) left out of the sitemap.
+     * - `layout` (env FSC_AUTO_LAYOUT): Blade layout the default views extend, `section`: its content section, `wrap` (env FSC_AUTO_WRAP):
+     *   classes of the content container. Without `layout` the package layout is used.
+     * - `views`: type => view name, replaces the default view of `page`, `article`, `articles`, `category`, `event`, `legal`.
+     * - `handlers`: type => invokable controller class (receives `Request` and `Resolved`). Class names only, never closures
+     *   (config:cache must work).
+     * - `visitor_pages` (env FSC_AUTO_VISITOR_PAGES): the Hub's visitor pages on this site's domain (booking, cancel and feed links `/a/...`,
+     *   event signup and tickets `/e/...`, newsletter and member links `/n/...`, tickets and returns `/t/...`, `/r/...`, invoice, privacy export
+     *   and order download links). The SDK forwards these paths to the Hub with the server token; the Hub only links here after it verified
+     *   the site. `timeout` and `connect_timeout` in seconds; `per_minute` = requests per visitor IP per minute (0 = no limit).
+     */
+    'auto' => [
+        'enabled' => (bool) env('FSC_AUTO', true),
+        'pages' => (bool) env('FSC_AUTO_PAGES', true),
+        'articles' => [
+            'enabled' => (bool) env('FSC_AUTO_ARTICLES', true),
+            'category_segment' => 'categorie',
+            'per_page' => 12,
+        ],
+        'legal' => (bool) env('FSC_AUTO_LEGAL', true),
+        'sitemap' => [
+            'enabled' => (bool) env('FSC_AUTO_SITEMAP', true),
+            'exclude' => [],
+        ],
+        'robots' => [
+            'enabled' => (bool) env('FSC_AUTO_ROBOTS', true),
+            // Extra lines below `User-agent: *`, for example `Disallow: /account`.
+            'extra' => [],
+        ],
+        'health' => (bool) env('FSC_AUTO_HEALTH', true),
+        'redirects' => (bool) env('FSC_AUTO_REDIRECTS', true),
+        'errors' => (bool) env('FSC_AUTO_ERRORS', true),
+        'platform' => (bool) env('FSC_AUTO_PLATFORM', true),
+        'consent' => (bool) env('FSC_AUTO_CONSENT', true),
+        'visitor_pages' => [
+            'enabled' => (bool) env('FSC_AUTO_VISITOR_PAGES', true),
+            'timeout' => 20,
+            'connect_timeout' => 3,
+            'per_minute' => 120,
+        ],
+        'trailing_slash' => (bool) env('FSC_AUTO_TRAILING_SLASH', false),
+        'trailing_slash_skip' => [],
+        'layout' => env('FSC_AUTO_LAYOUT'),
+        'section' => 'content',
+        'wrap' => env('FSC_AUTO_WRAP'),
+        'legal_paths' => [
+            'privacyverklaring' => 'privacy_statement',
+            'algemene-voorwaarden' => 'terms',
+            'cookieverklaring' => 'cookie_statement',
+        ],
+        'views' => [],
+        'handlers' => [],
     ],
 ];

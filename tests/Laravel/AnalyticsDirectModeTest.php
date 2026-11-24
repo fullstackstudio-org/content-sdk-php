@@ -17,6 +17,7 @@ final class AnalyticsDirectModeTest extends LaravelTestCase
     {
         $this->get('/_fsc/a/fsc.js')->assertOk();
         $this->get('/_fsc/a/script.js')->assertNotFound();
-        $this->post('/_fsc/a/api/send')->assertNotFound();
+        // No POST route: the automatic 404 fallback for other methods answers, as Laravel does without the package.
+        self::assertSame(404, $this->post('/_fsc/a/api/send')->status());
     }
 }

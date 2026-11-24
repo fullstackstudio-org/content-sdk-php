@@ -1,6 +1,6 @@
 # AGENTS.md: fullstackstudio/content (PHP SDK)
 
-Guide for AI coding agents that build or change a Laravel site on **FullStack Hub** (the CMS at `https://content.fullstackstudio.nl`, API `/api/v1`;
+Guide for AI coding agents that build or change a Laravel site on **FullStack Hub** (the CMS at `https://hub.fullstackstudio.nl`, API `/api/v1`;
 older names: Fullstack Content, "Content"). Assume this file and the installed package are all you have: everything a site needs is in here, from an
 empty Laravel app to a site that is ready to go live. Everything below matches the code of this version; if the code and this file disagree, the code
 wins. Full API reference of the package: `README.md` next to this file.
@@ -15,7 +15,7 @@ Contents:
 
 ## Bouwvolgorde voor een nieuwe site
 
-Build in this order; each step points at the item in "Altijd verplicht" (A1 to A17) or a module section. Do not skip an item because a module is
+Build in this order; each step points at the item in "Altijd verplicht" (A1 to A18) or a module section. Do not skip an item because a module is
 off today: every component and route below is safe with its module off (renders nothing, 404s or does nothing, without exceptions), so switching a
 module on in the Hub later needs no code change.
 
@@ -25,7 +25,7 @@ module on in the Hub later needs no code change.
 4. The layout `resources/views/layouts/app.blade.php` with the five components (A5) and the cookie banner partial (A10).
 5. `routes/web.php` in this order: sitemap and robots (A6), your own routes, the legal pages (A11), the catch-all for Hub pages LAST (A6).
    `routes/api.php`: `/health` (A6) and `/consent` (A10).
-6. `PageController` with the error handling of A6, `resources/views/page.blade.php` with `<x-content::page-blocks>`.
+6. `PageController` with the error handling of A6, `resources/views/page.blade.php` with `<x-content::page-blocks wrap="<your container classes>">` (A18).
 7. Error pages `errors/404` and `errors/503` (A12).
 8. Webhook (A8) and forms (A9).
 9. Privacy statement with the required sentences (A11) and a footer link to it plus "Cookie-instellingen".
@@ -33,7 +33,7 @@ module on in the Hub later needs no code change.
     "Als de module X aanstaat" for each.
 11. If the site has a Content-Security-Policy: merge the SDK sources (A13).
     The portal preview (A17) needs nothing, as long as the banner hides itself under `html[data-fsc-preview]` (A10).
-12. Run `php artisan fsc:doctor` until it shows no `FOUT` line, then the checks in "Controleer je site".
+12. Run `php artisan fsc:doctor` until it shows no `FOUT` line (and no `LET OP` about `wrap`), build the test page of A18, then the checks in "Controleer je site".
 
 Every snippet you need is in this file. FullStack Studio staff also have the working reference `examples/laravel` in the (private) Hub repository
 `fullstackstudio-org/fullstack-content`, branch `laravel`: it passes `fsc:doctor` and contains the code of A4 to A12.
@@ -41,6 +41,8 @@ Every snippet you need is in this file. FullStack Studio staff also have the wor
 ## Altijd verplicht
 
 Every site on this package has all of these. Format per item: **what**, then where (file and snippet), then how to verify.
+
+Automatic, nothing to do: the SDK adds `Link: <Hub origin>; rel=preconnect` and `X-FSC-SDK: <version>` to successful HTML pages (see A14).
 
 ### A1. Package and agent pointer
 
@@ -64,7 +66,7 @@ needed: every switch has an env var. Publish `config/content.php` (`php artisan 
 | Variable | Value | Note |
 |---|---|---|
 | `FSC_SERVER_TOKEN` | `fsc_srv_...` | Required. Server token of the Hub project. |
-| `FSC_API_URL` | `https://content.fullstackstudio.nl` | The default; keep it, also on the FSS cluster (media URLs are built from it). |
+| `FSC_API_URL` | `https://hub.fullstackstudio.nl` | The default; keep it, also on the FSS cluster (media URLs are built from it). `https://content.fullstackstudio.nl` is the old address of the same Hub and keeps working. |
 | `FSC_WEBHOOK_ENABLED` | `true` | Registers `POST /content/webhook` (A8). |
 | `FSC_WEBHOOK_SECRET` | `fsc_whsec_...` | Shown once when the webhook is created in the Hub. |
 | `FSC_FORMS_ENABLED` | `true` | Registers `POST /content/forms/{key}` (A9). |
@@ -248,7 +250,7 @@ Verify: `fsc:doctor` lines `Webhookroute` and `FSC_WEBHOOK_SECRET`; the signatur
 
 ### A9. Forms through the Hub
 
-`FSC_FORMS_ENABLED=true`, then `<x-content::form form-key="contact" />` where the form goes. The package route validates, submits server-side with
+The form route is on by default (`FSC_FORMS_ENABLED=false` switches it off); put `<x-content::form form-key="contact" />` where the form goes. The package route validates, submits server-side with
 the visitor IP, keeps the honeypot and Turnstile, sends the attribution (utm, click ids) and the consented browser id along, and redirects back with
 errors or the success message. **The site sends no mail and has no SMTP**: the Hub mails the owner and confirms to the visitor. Custom form UI:
 "Forms" in the recipes below.
@@ -543,14 +545,14 @@ Vite::useCspNonce();                                      // before rendering: t
 $response = $next($request);
 $nonce = Vite::cspNonce();
 $csp = "default-src 'self'; script-src 'self' 'nonce-{$nonce}'; style-src 'self' 'nonce-{$nonce}'; "
-    . "img-src 'self' data: https://content.fullstackstudio.nl; connect-src 'self'; worker-src 'self' blob: data:; "
+    . "img-src 'self' data: https://hub.fullstackstudio.nl https://content.fullstackstudio.nl; connect-src 'self'; worker-src 'self' blob: data:; "
     . "form-action 'self'; frame-ancestors 'self'";
 $response->headers->set('Content-Security-Policy', Content::analyticsCspMerge(Content::siteCspMerge($csp)));
 ```
 
 - `form-action` also applies to the redirect after a POST: `'self'` only works with A4 (https). A payment form redirects to the checkout of
   the payment provider: add that host (look at one `payment.checkoutUrl`).
-- The chat widget (module `chatbot`) needs `https://content.fullstackstudio.nl` in `script-src` and `connect-src`.
+- The chat widget (module `chatbot`) needs `https://hub.fullstackstudio.nl` and `https://content.fullstackstudio.nl` in `script-src` and `connect-src`.
 - First-party analytics, error reporting, the address field and the dev panel need nothing beyond `'self'`.
 - The portal preview (A17) needs nothing either: its script is same-origin (and carries the Vite nonce when one is set), and on the preview
   response only the SDK replaces `frame-ancestors` with the portal origin. Keep `frame-ancestors 'self'` (or none) for every other page. Never
@@ -582,10 +584,56 @@ The provider registers these itself; do not copy, wrap or block them:
 | Error reporter and tunnel | `/_fsc/e/reporter.js`, `POST /_fsc/e/envelope` | also reports backend exceptions through Laravel's handler; do not add `sentry/sentry-laravel` |
 | Address autocomplete | `/_fsc/address/*` | for `<x-content::address-field>` |
 | Dev panel | `?fsc_devmode=1`, `/_fsc/d/*` | off for everybody; a CDN that caches HTML must bypass it for the cookie `fsc_devmode=1` |
+| Response headers | global middleware `ContentResponseHeaders` | `Link: <Hub origin>; rel=preconnect` and `X-FSC-SDK` on successful HTML pages; nothing to do, an existing `Link` header is kept |
 | Newsletter click links | global middleware `NewsletterClickLink` | never read, strip or store `?fscn=` yourself |
 | Cookie encryption exceptions | `fsi_rec`, `fsi_sess` | the provider calls `EncryptCookies::except()`; a cookie of your own that JavaScript writes and PHP reads needs `$middleware->encryptCookies(except: [...])` too |
 | Intelligence routes | `/_fsc/i/*` | only while `FSC_INTELLIGENCE_ENABLED=true` |
 | Portal preview | global middleware `PreviewRequest`, `POST /_fsc/p`, `/_fsc/p/preview.js` | no session, no CSRF, never cache or block `/_fsc/p` (A17) |
+
+#### Visitor pages on the site's own domain (0.30, `content.auto.visitor_pages`)
+
+The Hub has pages for visitors that open from a link in a mail or SMS: booking and cancel links, the calendar feed, event signup and tickets,
+newsletter confirm, unsubscribe and manage links, support tickets and returns, and the download links for invoices, privacy exports and
+orders. With this SDK those links are on **the site's own domain** (`https://<site>/a/l/<token>`), not on the Hub's. The SDK answers them
+itself and forwards each request to the Hub with the server token; **no site code is needed**, and none should be written.
+
+| Group | Paths on the site (same as on the Hub) |
+|---|---|
+| Appointments | `/a/b/{slug}`, `/a/b/{slug}/{serviceId}`, `/a/l/{token}`, `/a/c/{token}` (also `/afspraak`, `/afspraak.ics`, `/verzetten`), `/a/f/{token}`, `/a/ontvangen` |
+| Events | `/e/i/{projectSlug}`, `/e/i/{projectSlug}/{eventSlug}`, `/e/t/{token?}` |
+| Newsletter and members | `/n/c/{token}`, `/n/u/{token}`, `/n/l/{token}`, `/n/m/{token}` |
+| Tickets and returns | `/t/{token?}`, `/t/{token}/reply`, `/t/{token}/attachments/{id}`, `/r/{token?}` |
+| File links | `/api/invoices/download/{signed}`, `/api/privacy/exports/{token}`, `/api/v1/downloads/{token}` |
+
+- **Reserved paths.** `a/`, `e/`, `n/`, `t/`, `r/` (the paths above) and `/_fsc/x/verify` belong to the SDK. The routes are registered in
+  `boot()`, before the site's own routes, so a catch-all of the site does not shadow them; but a site route or a Hub page on one of these
+  paths is never reached (or, with an identical URI, replaces the proxy route and breaks the link). `fsc:doctor` reports both as `FOUT`,
+  and sends one sample path per group through the app to see that no middleware of the site redirects or blocks it (the Hub connection is
+  replaced by a stand-in for that check; nothing leaves the process).
+- **Not styled by the site.** The visitor sees the Hub's page (its own inline styling), without the site's layout, header, cookie banner or
+  analytics: the URL holds a capability token and the page loads nothing from third parties except the Turnstile script. The address bar, the
+  links and the mail are the site's. Do not try to wrap these pages in the site's layout.
+- **No session, cookie or CSRF of the site** on these routes (no middleware group), and a `Set-Cookie` of the Hub never reaches the browser.
+  The visitor's IP (`FSC_IP_HEADER`, default `cf-connecting-ip`), the `Origin` and the browser string travel along, so keep the IP header
+  right behind Cloudflare. A body over 1 MB (not a file upload) is refused with 413, an answer over 2 MB with 502; files (invoice PDF, ticket
+  attachment, download) are not streamed through the pod: the Hub answers with a short-lived redirect to its own file URL. Each proxied
+  request holds one of the pod's PHP workers for at most 20 s (`content.auto.visitor_pages.timeout`) and a visitor IP is limited to 120 per
+  minute (`per_minute`).
+- **CSP.** The page comes with its own `Content-Security-Policy` (and `Referrer-Policy`, `X-Robots-Tag`), which the SDK applies after the
+  whole middleware stack, so a global header middleware cannot replace it and a site `Content-Security-Policy-Report-Only` is removed. Keep
+  the site's CSP middleware in the `web` group (A13) and never set a CSP in nginx or Apache for these paths: a second header would be applied
+  on top of the Hub's and block the page.
+- **When the Hub links to the site.** Only after it verified the site. The Hub calls `GET https://<canonicalOrigin>/_fsc/x/verify?n=<nonce>`
+  and the SDK answers by calling the Hub with its server token and that nonce (always 204, whatever the Hub said; 10 per minute per IP). That
+  proves the public address reaches a proxying SDK of this project, Cloudflare and route shadowing included. The Hub checks after a change
+  of `canonicalOrigin`, every day, and on "Controleer site" in the portal; three failed daily checks in a row put the links back on the Hub.
+  Until then (a test address, a canonical origin that is not live yet, an old SDK) mails and feeds keep Hub links, so nothing breaks.
+  `fsc:doctor --online` prints `geverifieerd sinds ...` or `INFO nog niet geverifieerd door de Hub` with the reason, and a `LET OP` when
+  `FSC_UPLOAD_MAX_MB` is below the 10 MB per file that a ticket reply allows (module `tickets`).
+- **Switching off.** `FSC_AUTO_VISITOR_PAGES=false` removes the visitor routes; `/_fsc/x/verify` then answers 404, which makes the Hub
+  unverify the site at the next "Controleer site" (else after three daily checks). Links that were already mailed with the site's domain
+  need these routes: keep them on while such mails are in circulation, and when the domain changes, redirect the old domain to the new one
+  with the path kept.
 
 ### A15. Staff and office traffic
 
@@ -638,6 +686,76 @@ In a preview `<x-content::page-blocks>` marks each block (`data-fsc-block`, `dis
 Kill switch: `FSC_PREVIEW_ENABLED=false` (the portal then offers "Open in nieuw venster" or says the site must be updated). Path:
 `FSC_PREVIEW_PATH` (default `_fsc/p`; the portal assumes the default).
 
+### A18. Page blocks: content width, default styling, test page
+
+`<x-content::page-blocks>` renders every block type of the Hub page builder. The default views of the SDK are styled out of the box: the component
+prints one inline `<style>` (with the CSP nonce) the first time a page renders a block with a default view. No publish step, no CSS file to load.
+Its rules are all in `:where()` (zero specificity), so your own CSS always wins.
+
+- The page template MUST pass `wrap="<the site's content container classes>"`: `<x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" wrap="wrap" />`
+  (or `wrap="mx-auto max-w-5xl px-4"`, whatever the site's header and footer use). Every block rendered by a default view is wrapped in
+  `<div class="{wrap}">`; blocks rendered by a site view are not (that view handles its own width). Without `wrap` the default blocks sit in
+  `.fsc-wrap` (`max-width: var(--fsc-content-width)`, 72rem, and `padding-inline: var(--fsc-content-pad)`), which only fits by accident.
+  A default block that renders nothing (an empty module block) adds no wrapper.
+- Site views for block types (`:views`, `config('content.blocks.<type>')`) are optional overrides, not a requirement. Write one only when the
+  markup itself must differ; do not write one to get width or spacing.
+- Already load the published `content.css` (`vendor:publish --tag=content-assets`)? Set `FSC_BLOCKS_INLINE_STYLES=false` to not print the inline copy.
+- `fsc:doctor` warns (`LET OP`) when a page template has `<x-content::page-blocks>` without `wrap` and the site does not have a view for every default block type.
+- After building, create a published test page in the Hub with every block type (richText, image, gallery, columns, cta, hero, embed/video,
+  html, form, articleList, legalDocument and the module blocks that are on: eventList, event, appointmentBooking, faq, productList,
+  newsletterSignup), open it at phone width (375px) and at desktop width and check: nothing runs past the content width, columns and gallery
+  are a grid on desktop and one column on the phone, images keep their ratio, the video is 16:9 at full content width, text is readable.
+  Also check: headings have a size (a reset strips them), rich text has paragraph spacing and list markers, a form is not stretched across the full
+  width, and the module blocks of modules that are off render nothing (`newsletterSignup` is the exception: it only checks that its route exists).
+  A module block that stays empty on a project whose module is on usually lacks site config: `appointmentBooking` needs `content.links.booking`
+  (or the Hub booking page switched on), `event`/`eventList` link to `content.links.event`; set them in a `config/content.php` that holds only `links`.
+  The Hub accepts a block of a module that is off when you save the page, so do not trust the editor list when you build the test page through the API.
+  Then delete the test page (and unpublish it first if it was live).
+
+#### Site design (theme variables)
+
+Theme the blocks through variables first. A site sets about ten of them once and every default block follows. Defaults are neutral: text and fonts
+inherit from the site, the accent is blue.
+
+```css
+:root {
+    --fsc-font: inherit;                /* body font of the blocks */
+    --fsc-heading-font: "Fraunces", serif;
+    --fsc-text: #1f2937;
+    --fsc-muted: #6b7280;               /* captions, dates, meta lines */
+    --fsc-accent: #c2410c;              /* links in cards, event dates, focus rings */
+    --fsc-accent-contrast: #fff;
+    --fsc-surface: #fafaf9;             /* background of cards and boxes */
+    --fsc-border: #e7e5e4;
+    --fsc-radius: 0.75rem;
+    --fsc-gap: 1.25rem;
+    --fsc-content-width: 72rem;         /* only for the fallback container, not with wrap */
+    --fsc-content-pad: 1rem;
+    --fsc-button-bg: var(--fsc-accent);
+    --fsc-button-text: var(--fsc-accent-contrast);
+    --fsc-button-radius: 999px;
+    --fsc-embed-ratio: 16 / 9;          /* the video block */
+    --fsc-h2-size: 1.75rem;             /* block headings; --fsc-h3-size (1.3rem) for headings inside rich text */
+    --fsc-line-height: 1.6;             /* rich text inside columns, events and legal documents */
+    --fsc-form-width: 40rem;            /* the form block does not run across the whole content width */
+}
+```
+
+Layouts and tones (page builder v2): a block can carry `layout` and `tone`; the default views print `fsc-block--layout-<key>` and `fsc-block--tone-<key>`
+on the block root and style them. Four more variables: `--fsc-tone-soft-bg` (tinted panel, default 8% of the accent), `--fsc-tone-pad` (padding of a toned box),
+`--fsc-narrow-width` (42rem, richText `narrow`), `--fsc-small-width` (32rem, image `small`). A site view for a block type gets `$layout`, `$tone` and `$look`
+(class string for the root) but only a layout it declares in `content.block_layouts.<type>`; without the declaration the editor does not offer layouts for it.
+`examples/laravel` has a `/layouts-test` page (local only) with every type in every layout: check it at 390 and 1280 px.
+
+Layering: the inline block CSS is unlayered. It beats rules a Tailwind site writes inside `@layer` (preflight, `@layer components`, utility classes on the
+site's own views) and loses to unlayered ones. So a site rule that must override a block rule goes in plain CSS (not in an `@layer`), or sets the variable.
+The site's `@theme` tokens are usable in the variables (`--fsc-accent: var(--color-plum-600)`). Set `--fsc-text` and `--fsc-muted` to colours that read
+on the background the blocks sit on (a light panel on a dark page is the usual trap: the inherited text colour can be light).
+
+Order of work: (1) variables, (2) your own rules on the `fsc-*` classes (`.fsc-block--cta`, `.fsc-eventcard`, ...; any plain rule beats the zero
+specificity base), (3) your own Blade view for a block type, only when the markup itself must differ. The full list of classes is in
+`resources/assets/content.css` of the package.
+
 ## Als de module X aanstaat
 
 Which modules are on: `php artisan fsc:doctor --online` (line `Modules aan:`) or `$content->getProject()['modules']`. A module that is off answers
@@ -657,9 +775,11 @@ The catch-all (A6) and `resources/views/page.blade.php`:
 ```blade
 @extends('layouts.app')
 @section('content')
-    <x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" />
+    <x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" wrap="wrap" />
 @endsection
 ```
+
+`wrap` is the class list of the site's content container (A18); the default block views are styled out of the box, no publish step.
 
 Every block type with a view renders: the SDK has no type list, a block renders when `views[type]`, `config('content.blocks.<type>')` or the
 package view `content::blocks.<type>` exists, and is skipped otherwise (so a new Hub block type appears once the site or a newer SDK has a view).
@@ -670,7 +790,7 @@ The portal previews pages through this site (A17). Verify: a published Hub page 
 **Module blocks (0.28).** The page builder offers a block only while its module is on; the site renders it with a default view of the SDK,
 no site code needed. Each view reads through the tag cached client (the webhook clears it), renders NOTHING on a Hub error, with the module
 off, when the referenced item is gone or the list is empty, and logs that once (`[fullstackstudio/content] The X block renders nothing`).
-Markup uses `fsc-*` classes; `content.css` has neutral, mobile first styles that inherit the site's fonts and colours.
+Markup uses `fsc-*` classes; the default views are styled out of the box (inline, mobile first, inherit the site's fonts and colours, themable with `--fsc-*` variables, see A18).
 
 | Block | Shows | Links to |
 |---|---|---|
@@ -837,7 +957,7 @@ The widget on every page where the bot should be, with a publishable token (`fsc
 from `FSC_PUBLISHABLE_TOKEN` in `config/services.php`), never `env()` in a view.
 
 ```blade
-<script src="https://content.fullstackstudio.nl/widget/chat.v1.js" defer></script>
+<script src="https://hub.fullstackstudio.nl/widget/chat.v1.js" defer></script>
 <fsc-chat token="{{ config('services.fsc.publishable_token') }}" lang="nl" @if (config('content.intelligence.enabled')) open-url="/_fsc/i/chat" @endif></fsc-chat>
 ```
 
@@ -859,16 +979,19 @@ below and the session handle cookie `fsi_sess`; add the privacy sentence. A broc
 
 ### Meertalige site (project `locales` has more than one language)
 
-Route prefix per language (for example `/en/...`), pass `['locale' => ...]` to reads, `localePrefix` in `Sitemap::response()`. hreflang yourself
-in the layout from the page's `translations` (`[{ id, locale, slug, status }]`) or `$content->getTranslations($page['translationGroupId'])`:
+The languages of a site are the ones FullStack Studio enabled for the project in the Hub (`GET /api/v1/project` → `locales`, default
+first). Content can only exist in those languages (the Hub answers `422` otherwise). The SDK follows that list everywhere:
 
-```blade
-@foreach (($page['translations'] ?? []) as $t)
-    @if (($t['status'] ?? null) === 'published')
-        <link rel="alternate" hreflang="{{ $t['locale'] }}" href="{{ url(($t['locale'] === 'nl' ? '' : '/' . $t['locale']) . '/' . ltrim($t['slug'], '/')) }}">
-    @endif
-@endforeach
-```
+- `Content::urls()->locales()` is the list, `->multilingual()` is true with two or more. Only an enabled, non-default language gets a path
+  prefix (`/en/...`); the default language and every language that is not enabled get none. A single-language site never has prefixes.
+- `PathResolver` (out of the box site) strips only an enabled, non-default prefix; on a single-language site `/en/x` is just a path.
+- `<x-content::head :page="$page" />` prints hreflang (self, the published translations in enabled languages, `x-default`) only on a
+  multilingual site and only when there are two or more versions. The automatic `sitemap.xml` leaves out entries in a language that is not enabled.
+- Form texts follow the language of the Hub page being rendered (also `en`), see `FSC_FORMS_LOCALE`.
+
+With your own routes: a route prefix per enabled language, `['locale' => ...]` on reads, `localePrefix` in `Sitemap::response()`, and hreflang via
+`<x-content::head :page="$page" />` or yourself from the page's `translations` (`[{ id, locale, slug, status }]`), building every URL with
+`Content::urls()->page($t)` so prefixes agree with the sitemap.
 
 Verify: each language version links to the others and to itself.
 
@@ -971,7 +1094,7 @@ window.dispatchEvent(new CustomEvent('fsc:consent', { detail: choice })); // thi
 
 ## What it is
 
-`fullstackstudio/content` is the PHP client for **FullStack Hub**, a headless CMS (`https://content.fullstackstudio.nl`, API `/api/v1`).
+`fullstackstudio/content` is the PHP client for **FullStack Hub**, a headless CMS (`https://hub.fullstackstudio.nl`, API `/api/v1`).
 The site renders; Content stores pages (blocks), articles, categories, forms and their submissions, media, SEO settings and redirects.
 It also has webshop, members, appointments, tickets, invoices, newsletter, chat, FAQ, events and legal modules (see the end).
 
@@ -993,7 +1116,7 @@ enough and the `repositories` entry can go. The service provider and the `Conten
 
 ```bash
 php artisan vendor:publish --tag=content-config   # optional: config/content.php
-php artisan vendor:publish --tag=content-assets   # optional: public/vendor/content/content.css (the fsc-* classes)
+php artisan vendor:publish --tag=content-assets   # optional: public/vendor/content/content.css (the fsc-* classes; the blocks print their own inline copy, see A18)
 php artisan vendor:publish --tag=content-views    # optional: copy the Blade views to resources/views/vendor/content
 php artisan fsc:agents                            # writes the short pointer block to AGENTS.md (and @AGENTS.md to an existing CLAUDE.md)
 php artisan fsc:doctor                            # checks the "Altijd verplicht" items (see "Controleer je site")
@@ -1004,13 +1127,15 @@ php artisan fsc:doctor                            # checks the "Altijd verplicht
 | Variable | Default | Purpose |
 |---|---|---|
 | `FSC_SERVER_TOKEN` | none | Server token `fsc_srv_...`. Required. |
-| `FSC_API_URL` | `https://content.fullstackstudio.nl` | Must be https (http only for localhost). |
+| `FSC_API_URL` | `https://hub.fullstackstudio.nl` | Must be https (http only for localhost). |
 | `FSC_WEBHOOK_SECRET` | none | Secret `fsc_whsec_...` of the webhook created in Content (shown once). |
 | `FSC_WEBHOOK_ENABLED` | `false` | Registers `POST content/webhook` (route name `content.webhook`). |
 | `FSC_WEBHOOK_PATH` / `FSC_WEBHOOK_TOLERANCE` | `content/webhook` / `300` | Path / allowed clock skew in seconds. |
-| `FSC_FORMS_ENABLED` | `false` | Registers `POST content/forms/{key}` (route name `content.form`), needed by `<x-content::form>`. |
+| `FSC_FORMS_ENABLED` | `true` | Registers `POST content/forms/{key}` (route name `content.form`), needed by `<x-content::form>`. |
 | `FSC_FORMS_PATH` / `FSC_FORMS_LOCALE` | `content/forms` / app locale | Form route path / `nl` or `en` labels. |
 | `FSC_IP_HEADER` | `cf-connecting-ip` | Header holding the visitor's IP behind your proxy (`content.forms.ip_header`). Only a header your proxy overwrites. |
+| `FSC_PRECONNECT` | `true` | Adds `Link: <Hub origin>; rel=preconnect` to successful HTML pages (images and files load directly from the Hub). |
+| `FSC_VERSION_HEADER` | `true` | Adds `X-FSC-SDK: <version>` to successful HTML pages (the SDK version only). |
 | `FSC_CACHE_ENABLED` / `FSC_CACHE_STORE` / `FSC_CACHE_TTL` | `true` / default store / `3600` | Read cache on/off, Laravel cache store, safety-net TTL in seconds. |
 | `FSC_TIMEOUT_MS` | `10000` | Timeout per API call. |
 | `FSC_UPLOAD_MAX_MB` | `20` | Only in the example Docker image: largest request body for form uploads (nginx + PHP limits, PHP memory follows). |
@@ -1120,7 +1245,7 @@ and pauses `failure_cooldown_seconds` (15) after a failure, 60 s while the modul
 ### Forms (server-side, works without JavaScript)
 
 ```env
-FSC_FORMS_ENABLED=true
+FSC_FORMS_ENABLED=true # default, only needed to document it
 ```
 
 ```blade
@@ -1412,7 +1537,7 @@ Intelligence profile and, for a logged-in or recognised visitor, to who they are
 `recognition`). The site adds the consented browser id and the HttpOnly `fsi_rec` cookie server-side, so never print either value into the page:
 
 ```blade
-<script src="https://content.fullstackstudio.nl/widget/chat.v1.js" defer></script>
+<script src="https://hub.fullstackstudio.nl/widget/chat.v1.js" defer></script>
 <fsc-chat token="fsc_pub_…" lang="nl" open-url="/_fsc/i/chat"></fsc-chat>
 ```
 

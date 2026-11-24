@@ -7,13 +7,23 @@ namespace FullStackStudio\Content\Laravel;
 use Closure;
 use FullStackStudio\Content\ContentClient;
 use FullStackStudio\Content\ContentException;
+use FullStackStudio\Content\Laravel\Auto\Auto;
+use FullStackStudio\Content\Laravel\Auto\AutoPlatform;
+use FullStackStudio\Content\Laravel\Auto\AutoRoutes;
 use FullStackStudio\Content\Laravel\Preview\PreviewRequest;
+use FullStackStudio\Content\Laravel\Site\Layout;
+use FullStackStudio\Content\Laravel\Visitor\DoctorUpstream;
+use FullStackStudio\Content\Laravel\Visitor\Upstream;
+use FullStackStudio\Content\Laravel\Visitor\VerifyController;
+use FullStackStudio\Content\Laravel\Visitor\VisitorRoutes;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\Router;
+use ReflectionFunction;
+use ReflectionMethod;
 use ReflectionProperty;
 use Symfony\Component\Finder\Finder;
 use Throwable;
@@ -21,7 +31,8 @@ use Throwable;
 /**
  * The checks behind `php artisan fsc:doctor`: the items every site on this package must have (AGENTS.md, "Altijd verplicht"), checked
  * against the running app (config, routes, middleware) and its files (layouts, public/, .gitignore). Read-only: it never writes a file, never
- * calls Content unless `online` is on, and the only request it dispatches is `GET /api/health` through the app's own HTTP kernel.
+ * calls Content unless `online` is on, and the only requests it dispatches through the app's own HTTP kernel are `GET /api/health` and one sample path per
+ * group of the visitor routes (with a stand-in for the Hub connection, see {@see DoctorUpstream}).
  *
  * Each result is `['status' => 'ok'|'warn'|'fail'|'skip'|'info', 'label' => Dutch text, 'hint' => Dutch text or null]`.
  */
@@ -49,11 +60,14 @@ final class Doctor
 
         $this->section(fn () => $this->checkEnvironment($checkEnv));
         $this->section(fn () => $this->checkRuntimeSettings());
+        $this->section(fn () => $this->checkAutomatic());
         $this->section(fn () => $this->checkRoutes());
         $this->section(fn () => $this->checkMiddleware());
         $this->section(fn () => $this->checkLayouts());
+        $this->section(fn () => $this->checkResponseHeaders());
         $this->section(fn () => $this->checkPreview());
         $this->section(fn () => $this->checkPageBuilderBlocks());
+        $this->section(fn () => $this->checkPageBlocksWidth());
         $this->section(fn () => $this->checkPublicFiles());
         $this->section(fn () => $this->checkSecrets());
         $this->section(fn () => $this->checkConfigCacheable());
@@ -136,7 +150,7 @@ final class Doctor
         if (str_starts_with($baseUrl, 'https://') || in_array($host, ['localhost', '127.0.0.1'], true)) {
             $this->add(self::OK, "FSC_API_URL is {$baseUrl}");
         } else {
-            $this->add(self::FAIL, "FSC_API_URL is geen https-adres ({$baseUrl})", 'Laat hem op https://content.fullstackstudio.nl staan; de SDK bouwt er ook de media-URL\'s mee.');
+            $this->add(self::FAIL, "FSC_API_URL is geen https-adres ({$baseUrl})", 'Laat hem op https://hub.fullstackstudio.nl staan; de SDK bouwt er ook de media-URL\'s mee.');
         }
 
         $driver = (string) $this->config('session.driver');
@@ -160,6 +174,8 @@ final class Doctor
             $this->add(self::OK, 'URL::forceScheme(\'https\') staat aan');
         } elseif ($this->production()) {
             $this->add(self::FAIL, 'https wordt niet afgedwongen', 'Zet URL::forceScheme(\'https\') in AppServiceProvider::boot() voor productie: achter Cloudflare komt het verzoek als http binnen en redirects na een formulier worden http://, wat de CSP form-action blokkeert.');
+        } elseif (Auto::on('platform') && AutoPlatform::state()['https'] === AutoPlatform::SKIPPED) {
+            $this->add(self::INFO, 'https wordt in productie automatisch afgedwongen (SDK); in deze omgeving niet');
         } else {
             $this->add(self::WARN, 'https wordt (in deze omgeving) niet afgedwongen', 'Controleer dat AppServiceProvider::boot() in productie URL::forceScheme(\'https\') aanroept.');
         }
@@ -177,6 +193,313 @@ final class Doctor
         }
     }
 
+    // --- Automatic (out of the box) -------------------------------------------------------------------------------------------
+
+    /** Feature switch => [label, path, env name] of the three utility routes. */
+    private const UTILITY_ROUTES = [
+        'sitemap' => ['Sitemap', '/sitemap.xml', 'FSC_AUTO_SITEMAP'],
+        'robots' => ['Robots', '/robots.txt', 'FSC_AUTO_ROBOTS'],
+        'health' => ['Healthcheck', '/api/health', 'FSC_AUTO_HEALTH'],
+    ];
+
+    /** One path per group of the visitor routes that the shadow check sends through the app (the keys are the groups of {@see VisitorRoutes}). */
+    private const VISITOR_SAMPLES = [
+        'appointments' => '/a/l/fsc-doctor',
+        'events' => '/e/t/fsc-doctor',
+        'newsletter' => '/n/u/fsc-doctor',
+        'tickets' => '/t/fsc-doctor',
+        'files' => '/api/v1/downloads/fsc-doctor',
+        'verify' => '/_fsc/x/verify',
+    ];
+
+    /**
+     * The largest file the Hub accepts in a ticket reply, in MB (`TicketRules::LIMITS['attachmentMaxBytes']` of the Hub). A pod that accepts
+     * less (`FSC_UPLOAD_MAX_MB`) refuses a file the Hub would take, in nginx, before the proxy sees it.
+     */
+    private const HUB_TICKET_FILE_MB = 10;
+
+    private ?string $probe = null;
+
+    /** A path no site serves on purpose: only a catch-all (the site's or the SDK's) matches it. Stable within one run. */
+    private function probePath(): string
+    {
+        return $this->probe ??= '/fsc-doctor-' . bin2hex(random_bytes(4)) . '/x';
+    }
+
+    /**
+     * Whether the SDK's own pages (`content::site.*` views) answer Hub paths: the feature is on and no route of the site catches them first.
+     * Only then the layout of those views matters.
+     */
+    private function autoPagesInUse(): bool
+    {
+        return Auto::on('pages') && AutoRoutes::owner('GET', $this->probePath())['by'] === 'sdk';
+    }
+
+    /** `eigen route wint: <uri> → <action>` for the route of the site that answers a path the SDK would otherwise serve. */
+    private function winner(array $owner): string
+    {
+        return 'eigen route wint: ' . ltrim((string) $owner['uri'], '/') . ' → ' . $owner['action'];
+    }
+
+    /**
+     * One line per out of the box feature: `OK … automatisch (SDK)`, `INFO … eigen route wint: <uri> → <action>` or `INFO … uit (FSC_AUTO_…)`.
+     * The checks of the sections below accept what a feature covers, so a site in automatic mode does not fail on a route or middleware it
+     * does not need; a hand-built site keeps its checks and only gets the extra lines.
+     */
+    private function checkAutomatic(): void
+    {
+        if (! Auto::on('enabled')) {
+            $this->add(self::INFO, 'De automatische laag van de SDK staat uit (FSC_AUTO=false): routes, pagina\'s, foutpagina\'s en cookiebanner komen van de site zelf');
+
+            return;
+        }
+
+        // In the console nothing has resolved the HTTP kernel yet, so the platform items are still "pending" until it is built.
+        try {
+            $this->app->make(HttpKernel::class);
+        } catch (Throwable) {
+        }
+
+        foreach (self::UTILITY_ROUTES as $feature => [$label, $path, $env]) {
+            $owner = AutoRoutes::owner('GET', $path);
+
+            if (! Auto::on($feature)) {
+                $this->add(self::INFO, "{$label} staat uit ({$env}=false)" . ($owner['by'] === 'site' ? ', de site heeft een eigen route' : ''));
+            } elseif ($owner['by'] === 'sdk') {
+                $this->add(self::OK, "{$label} automatisch (SDK): GET {$path}");
+
+                if ($feature === 'sitemap') {
+                    $own = Sitemap::ownPaths();
+                    $this->add(self::INFO, $own === []
+                        ? 'Geen eigen pagina\'s van de site in de sitemap (alleen de pagina\'s uit de Hub)'
+                        : 'Eigen pagina\'s van de site in de sitemap: ' . implode(', ', array_slice($own, 0, 15)) . (count($own) > 15 ? ', ...' : '') . ' (uitsluiten: ->noSitemap() of content.auto.sitemap.exclude)');
+                }
+            } elseif ($owner['by'] === 'site') {
+                $this->add(self::INFO, "{$label}: " . $this->winner($owner));
+            }
+        }
+
+        $this->automaticPages();
+        $this->automaticPlatform();
+
+        $state = AutoPlatform::state();
+
+        if (! Auto::on('redirects')) {
+            $this->add(self::INFO, 'Redirects uit de Hub staan uit (FSC_AUTO_REDIRECTS=false)');
+        } elseif ($state['redirects'] === AutoPlatform::APPLIED) {
+            $this->add(self::OK, 'Redirects uit de Hub automatisch (SDK): RedirectMiddleware vooraan in de web-groep');
+        } elseif ($state['redirects'] === AutoPlatform::BY_APP) {
+            $this->add(self::INFO, 'Redirects: de app heeft RedirectMiddleware zelf in de web-groep gezet');
+        }
+
+        $this->add(...Auto::on('errors')
+            ? [self::OK, 'Foutpagina\'s (404 en 503) automatisch (SDK)']
+            : [self::INFO, 'Foutpagina\'s van de SDK staan uit (FSC_AUTO_ERRORS=false)']);
+
+        if (! Auto::on('consent')) {
+            $this->add(self::INFO, 'De banner van de SDK staat uit (FSC_AUTO_CONSENT=false)');
+        } elseif ($this->packageBanner()) {
+            // With an own banner too the layout section warns about two banners instead.
+            if (! $this->ownBanner()) {
+                $this->add(self::OK, 'Cookiebanner automatisch (SDK, via <x-content::scripts />)');
+            }
+        }
+
+        if (! Auto::on('visitor_pages')) {
+            $this->add(self::INFO, 'Bezoekerspagina\'s van de Hub via het domein van de site staan uit (FSC_AUTO_VISITOR_PAGES=false)');
+        } elseif ($this->app['router']->getRoutes()->hasNamedRoute(VisitorRoutes::NAME_PREFIX . 'appointments.1')) {
+            $this->add(self::OK, 'Bezoekerspagina\'s: routes actief (proxy ' . VisitorRoutes::VERSION . ', ' . count(VisitorRoutes::ROUTES) . ' routes)');
+            $this->visitorShadowing();
+        } else {
+            $this->add(self::WARN, 'Bezoekerspagina\'s: de routes zijn niet geregistreerd', 'Zet FSC_AUTO_VISITOR_PAGES niet op false en draai php artisan route:clear als de routes gecachet zijn met een oudere SDK.');
+        }
+
+        $slash = AutoPlatform::trailingSlash();
+
+        if (! Auto::on('trailing_slash')) {
+            $this->add(self::INFO, 'Slash aan het eind van URL\'s staat uit (FSC_AUTO_TRAILING_SLASH, standaard uit)');
+        } elseif ($slash === AutoPlatform::BY_APP) {
+            $this->add(self::INFO, 'Slash aan het eind van URL\'s: de app heeft de middleware zelf geregistreerd');
+        } else {
+            $this->add(self::OK, 'Slash aan het eind van URL\'s automatisch (SDK, FSC_AUTO_TRAILING_SLASH)');
+        }
+    }
+
+    /**
+     * One sample path per group of the visitor routes (plus the verification route of the Hub) through the router and the app's own HTTP
+     * kernel, the way a visitor's request travels: a route of the site on such a path, or a global middleware that redirects or blocks it,
+     * means the Hub's links on this domain would not reach the proxy. The kernel gets a stand-in for the Hub connection
+     * ({@see DoctorUpstream}), so nothing leaves the process. The paths `a/`, `e/`, `n/`, `t/`, `r/` and the file links are reserved.
+     */
+    private function visitorShadowing(): void
+    {
+        $problems = $this->visitorRouteCollisions();
+        $reported = array_keys($problems);
+        $original = $this->app->make(Upstream::class);
+        $this->app->instance(Upstream::class, new DoctorUpstream());
+
+        try {
+            foreach (self::VISITOR_SAMPLES as $group => $path) {
+                $problem = $this->visitorProblem($path, $group === 'verify' ? VerifyController::NAME : null, $reported);
+
+                if ($problem !== null) {
+                    $problems[] = $problem;
+                }
+            }
+        } finally {
+            $this->app->instance(Upstream::class, $original);
+        }
+
+        if ($problems === []) {
+            $this->add(self::OK, 'Bezoekerspagina\'s: geen route of middleware van de site op de gereserveerde paden');
+
+            return;
+        }
+
+        foreach ($problems as $problem) {
+            $this->add(self::FAIL, 'Bezoekerspagina\'s: ' . $problem, 'De paden a/, e/, n/, t/, r/, api/invoices/download, api/privacy/exports, api/v1/downloads en _fsc/x/verify zijn voor de bezoekerspagina\'s van de Hub (boek-, annuleer-, uitschrijf-, ticket- en downloadlinks op het domein van de site). Verplaats de eigen route of pagina, laat de middleware die paden met rust, of zet FSC_AUTO_VISITOR_PAGES=false (dan blijven de links in mails op de Hub).');
+        }
+    }
+
+    /**
+     * The routes of the site that fall under the visitor table: the SDK's routes are registered first, so a site route on such a path either
+     * replaces ours (identical URI) or is never reached. A parameter becomes `fsc-doctor` (an optional one is dropped) and the path is looked
+     * up in the table for the route's GET method.
+     *
+     * @return array<string, string> route URI => problem
+     */
+    private function visitorRouteCollisions(): array
+    {
+        $problems = [];
+
+        foreach ($this->app['router']->getRoutes()->getRoutes() as $route) {
+            $name = (string) $route->getName();
+
+            if (str_starts_with($name, 'content.') || str_starts_with(ltrim($route->getActionName(), '\\'), 'FullStackStudio\\Content\\Laravel\\') || ! in_array('GET', $route->methods(), true)) {
+                continue;
+            }
+
+            $uri = (string) preg_replace('#/?\{[^}/]+\?\}#', '', $route->uri());
+            $uri = (string) preg_replace('#\{[^}/]+\}#', 'fsc-doctor', $uri);
+
+            if (VisitorRoutes::allows('GET', '/' . ltrim($uri, '/'))) {
+                $problems[$route->uri()] = 'een eigen route van de site valt onder de bezoekerspaden (' . ltrim($route->uri(), '/') . ' → ' . $route->getActionName() . ')';
+            }
+        }
+
+        return $problems;
+    }
+
+    /**
+     * What stands in the way of a sample path, as a Dutch sentence, or null when the SDK's route answers it.
+     *
+     * @param string|null $routeName the name the answering route must have; null = any route of the visitor table
+     * @param list<string> $reported route URIs of the site that are reported already
+     */
+    private function visitorProblem(string $path, ?string $routeName, array $reported): ?string
+    {
+        $route = $this->match('GET', $path);
+        $ours = $route !== null && ($routeName !== null ? $route->getName() === $routeName : str_starts_with((string) $route->getName(), VisitorRoutes::NAME_PREFIX));
+
+        if (! $ours) {
+            if ($route !== null && in_array($route->uri(), $reported, true)) {
+                return null;
+            }
+
+            return $route === null
+                ? "geen route beantwoordt {$path}"
+                : "een eigen route van de site beantwoordt {$path} (eigen route wint: " . ltrim($route->uri(), '/') . ' → ' . $route->getActionName() . ')';
+        }
+
+        $base = rtrim((string) $this->config('app.url'), '/');
+        $request = Request::create(($base !== '' ? $base : 'http://localhost') . $path, 'GET', [], [], [], ['REMOTE_ADDR' => '192.0.2.1']);
+
+        try {
+            $response = $this->app->make(HttpKernel::class)->handle($request);
+        } catch (Throwable $e) {
+            return "{$path} geeft een fout in de app (" . $e::class . ')';
+        }
+
+        $expected = $routeName !== null ? 204 : 200;
+        $status = $response->getStatusCode();
+
+        if ($status === $expected && ($routeName !== null || str_contains((string) $response->getContent(), DoctorUpstream::MARKER))) {
+            return null;
+        }
+
+        if ($status >= 300 && $status < 400) {
+            return "een middleware van de site stuurt {$path} om naar " . ($response->headers->get('Location') ?? 'een ander adres');
+        }
+
+        return "{$path} geeft {$status} in plaats van de bezoekerspagina (een middleware van de site blokkeert of vervangt het antwoord)";
+    }
+
+    /** Pages, articles and legal texts: the content route (fallback) of the SDK, unless the site has a catch-all of its own. */
+    private function automaticPages(): void
+    {
+        $owner = AutoRoutes::owner('GET', $this->probePath());
+
+        if (! Auto::on('pages')) {
+            $this->add(self::INFO, 'Pagina\'s uit de Hub staan uit (FSC_AUTO_PAGES=false)');
+        } elseif ($owner['by'] === 'site') {
+            $this->add(self::INFO, 'Pagina\'s: ' . $this->winner($owner));
+        } elseif ($owner['by'] === 'sdk') {
+            $this->add(self::OK, 'Pagina\'s uit de Hub automatisch (SDK): elk pad zonder eigen route');
+        }
+
+        // Articles and legal texts are served by the same content route, so they only count where it is the SDK's.
+        if ($owner['by'] !== 'sdk') {
+            return;
+        }
+
+        $this->add(...Auto::on('articles')
+            ? [self::OK, 'Artikelen en categorieën automatisch (SDK)']
+            : [self::INFO, 'Artikelen en categorieën staan uit (FSC_AUTO_ARTICLES=false)']);
+
+        $this->add(...Auto::on('legal')
+            ? [self::OK, 'Juridische teksten automatisch (SDK): /' . implode(', /', array_keys(Auto::legalPaths()))]
+            : [self::INFO, 'Juridische teksten staan uit (FSC_AUTO_LEGAL=false)']);
+    }
+
+    /** trustProxies and https: what the SDK applied and what the app had set itself. */
+    private function automaticPlatform(): void
+    {
+        if (! Auto::on('platform')) {
+            $this->add(self::INFO, 'Platform (trustProxies, https) staat uit (FSC_AUTO_PLATFORM=false)');
+
+            return;
+        }
+
+        $state = AutoPlatform::state();
+        $parts = [];
+        $byApp = false;
+
+        $proxies = [
+            AutoPlatform::APPLIED => 'proxy\'s vertrouwd (SDK)',
+            AutoPlatform::BY_APP => 'proxy\'s door de app ingesteld',
+        ][$state['proxies']] ?? null;
+        $https = [
+            AutoPlatform::APPLIED => 'https afgedwongen (SDK)',
+            AutoPlatform::BY_APP => 'https door de app afgedwongen',
+            AutoPlatform::SKIPPED => 'https wordt in productie afgedwongen (SDK)',
+        ][$state['https']] ?? null;
+
+        foreach ([[$state['proxies'], $proxies], [$state['https'], $https]] as [$value, $text]) {
+            if ($text !== null) {
+                $parts[] = $text;
+                $byApp = $byApp || $value === AutoPlatform::BY_APP;
+            }
+        }
+
+        if ($parts === []) {
+            $this->add(self::INFO, 'Platform (trustProxies, https): nog niet toegepast');
+
+            return;
+        }
+
+        $this->add($byApp ? self::INFO : self::OK, ($byApp ? 'Platform: ' : 'Platform automatisch (SDK): ') . implode(', ', $parts));
+    }
+
     // --- Routes --------------------------------------------------------------------------------------------------------------
 
     private function checkRoutes(): void
@@ -186,12 +509,17 @@ final class Doctor
         $routes = $router->getRoutes();
         $routes->refreshNameLookups();
 
-        foreach (['sitemap.xml' => 'Sitemap::response()', 'robots.txt' => 'Robots::response()'] as $uri => $helper) {
+        foreach (['sitemap.xml' => ['Sitemap::response()', 'sitemap'], 'robots.txt' => ['Robots::response()', 'robots']] as $uri => [$helper, $feature]) {
+            // The SDK's own route is reported in the "automatisch" lines above.
+            if (Auto::on($feature) && AutoRoutes::owner('GET', '/' . $uri)['by'] === 'sdk') {
+                continue;
+            }
+
             $route = $this->match('GET', '/' . $uri);
             if ($route !== null && $route->uri() === $uri) {
                 $this->add(self::OK, "GET /{$uri} heeft een eigen route");
             } else {
-                $this->add(self::FAIL, "GET /{$uri} ontbreekt", "Route::get('/{$uri}', fn () => {$helper}); vóór de catch-all.");
+                $this->add(self::FAIL, "GET /{$uri} ontbreekt", "Route::get('/{$uri}', fn () => {$helper}); vóór de catch-all, of laat de SDK hem maken (FSC_AUTO=true, FSC_AUTO_" . strtoupper($feature) . '=true).');
             }
         }
 
@@ -203,20 +531,78 @@ final class Doctor
             $this->add(self::FAIL, 'Webhookroute ontbreekt', 'Zet FSC_WEBHOOK_ENABLED=true (of roep Content::routes() aan), anders zie je wijzigingen pas na de cache-TTL.');
         }
 
-        $usesForms = $this->viewsContain('<x-content::form');
+        $usesForms = $this->viewsContain('<x-content::form') || $this->viewsContain('<x-content::page-blocks');
         if ($routes->getByName('content.form') !== null) {
             $this->add(self::OK, 'Formulierroute POST /' . trim((string) $this->config('content.forms.path', 'content/forms'), '/') . '/{key} is geregistreerd');
         } elseif ($usesForms) {
-            $this->add(self::FAIL, 'Een view gebruikt <x-content::form> maar de formulierroute ontbreekt', 'Zet FSC_FORMS_ENABLED=true.');
+            $this->add(self::FAIL, 'Een formulier wordt getoond (<x-content::form> of een form-blok) maar de formulierroute staat uit: het formulier geeft bij versturen een 404', 'Haal FSC_FORMS_ENABLED=false weg (de route staat standaard aan) of roep Content::formRoutes() aan.');
         } else {
-            $this->add(self::WARN, 'Formulierroute staat uit', 'Zet FSC_FORMS_ENABLED=true zodra de site een formulier krijgt (<x-content::form>).');
+            $this->add(self::WARN, 'Formulierroute staat uit', 'Haal FSC_FORMS_ENABLED=false weg zodra de site een formulier krijgt (<x-content::form> of een form-blok).');
         }
 
-        $catchAll = $this->match('GET', '/fsc-doctor-' . bin2hex(random_bytes(4)) . '/x');
-        if ($catchAll !== null && str_contains($catchAll->uri(), '{')) {
-            $this->add(self::OK, 'Catch-all voor pagina\'s uit de Hub is aanwezig (' . $catchAll->uri() . ')');
+        $owner = AutoRoutes::owner('GET', $this->probePath());
+        if ($owner['by'] === 'sdk' && Auto::on('pages')) {
+            // The SDK's content route answers Hub paths: reported in the "automatisch" lines above.
+        } elseif ($owner['by'] === 'site' && str_contains((string) $owner['uri'], '{')) {
+            $this->add(self::OK, 'Catch-all voor pagina\'s uit de Hub is aanwezig (' . $owner['uri'] . ')');
+        } elseif (array_diff(Sitemap::ownPaths(), ['/']) !== []) {
+            // A hand-built site with only explicit routes: as before, a warning.
+            $this->add(self::WARN, 'Geen catch-all route voor pagina\'s uit de Hub', 'Route::get(\'/{path}\', [PageController::class, \'show\'])->where(\'path\', \'.*\'); als allerlaatste route, of laat de SDK de pagina\'s tonen (FSC_AUTO_PAGES=true).');
         } else {
-            $this->add(self::WARN, 'Geen catch-all route voor pagina\'s uit de Hub', 'Route::get(\'/{path}\', [PageController::class, \'show\'])->where(\'path\', \'.*\'); als allerlaatste route.');
+            $this->add(self::FAIL, 'Geen route voor pagina\'s uit de Hub: niets toont de pagina\'s van het project', 'Laat de SDK ze tonen (FSC_AUTO=true, FSC_AUTO_PAGES=true) of bouw een catch-all: Route::get(\'/{path}\', [PageController::class, \'show\'])->where(\'path\', \'.*\'); als allerlaatste route.');
+        }
+
+        $this->checkWelcome();
+    }
+
+    /**
+     * The route of `/` must not be the Laravel welcome page: a route of the site always beats the SDK's, so it would hide the home page of the
+     * Hub. Read statically (`Route::view('/', 'welcome')`, a closure or a controller method that names the `welcome` view): no request.
+     */
+    private function checkWelcome(): void
+    {
+        if (AutoRoutes::owner('GET', '/')['by'] !== 'site') {
+            return;
+        }
+
+        $route = $this->match('GET', '/');
+
+        if ($route !== null && $this->rendersWelcome($route)) {
+            $this->add(self::FAIL, 'GET / toont de standaard Laravel-welkomstpagina (view welcome)', 'Haal Route::get(\'/\', ...) met de welcome-view uit routes/web.php weg (en resources/views/welcome.blade.php): de SDK toont dan de startpagina uit de Hub. Een eigen route voor / wint altijd van de SDK.');
+        }
+    }
+
+    private function rendersWelcome(Route $route): bool
+    {
+        if (($route->defaults['view'] ?? null) === 'welcome') {
+            return true;
+        }
+
+        try {
+            $uses = $route->getAction('uses');
+
+            if ($uses instanceof Closure) {
+                $reflection = new ReflectionFunction($uses);
+            } elseif (is_string($uses)) {
+                $reflection = str_contains($uses, '@') ? new ReflectionMethod(...explode('@', $uses, 2)) : new ReflectionMethod($uses, '__invoke');
+            } elseif (is_array($uses) && count($uses) === 2) {
+                $reflection = new ReflectionMethod($uses[0], $uses[1]);
+            } else {
+                return false;
+            }
+
+            $file = $reflection->getFileName();
+            $lines = is_string($file) && is_file($file) ? file($file, FILE_IGNORE_NEW_LINES) : false;
+
+            if ($lines === false) {
+                return false;
+            }
+
+            $source = implode("\n", array_slice($lines, $reflection->getStartLine() - 1, $reflection->getEndLine() - $reflection->getStartLine() + 1));
+
+            return preg_match('/[\'"]welcome[\'"]/', $source) === 1;
+        } catch (Throwable) {
+            return false;
         }
     }
 
@@ -233,7 +619,7 @@ final class Doctor
     {
         $route = $this->match('GET', '/api/health');
         if ($route === null || $route->uri() !== 'api/health') {
-            $this->add(self::FAIL, 'GET /api/health ontbreekt', 'Route::get(\'/health\', fn () => response()->json([\'ok\' => true])); in routes/api.php, zonder sessie en zonder call naar de Hub (HEALTHCHECK van het image).');
+            $this->add(self::FAIL, 'GET /api/health ontbreekt', 'Route::get(\'/health\', fn () => response()->json([\'ok\' => true])); in routes/api.php, zonder sessie en zonder call naar de Hub (HEALTHCHECK van het image), of laat de SDK hem maken (FSC_AUTO=true, FSC_AUTO_HEALTH=true).');
 
             return;
         }
@@ -355,23 +741,39 @@ final class Doctor
         return str_starts_with($path, $base) ? substr($path, strlen($base)) : $path;
     }
 
-    private function checkLayouts(): void
+    /**
+     * The site's own layouts: views with a `</head>`. Error pages (a 503 must not call the Hub) and mail templates are standalone documents.
+     *
+     * @return array<string, string> path => contents
+     */
+    private function layouts(): array
     {
-        $views = $this->views();
-        // Error pages (a 503 must not call the Hub) and mail templates are standalone documents, not site layouts.
-        $layouts = array_filter(
-            $views,
+        return array_filter(
+            $this->views(),
             static fn (string $contents, string $path): bool => stripos($contents, '</head>') !== false
                 && preg_match('~/(errors|mail|emails|vendor)/~', str_replace('\\', '/', $path)) !== 1,
             ARRAY_FILTER_USE_BOTH,
         );
+    }
+
+    private function checkLayouts(): void
+    {
+        $views = $this->views();
+        $layouts = $this->layouts();
+        $autoPages = $this->autoPagesInUse();
 
         if ($layouts === []) {
-            $this->add(self::FAIL, 'Geen layout met <head> gevonden in ' . implode(', ', array_map($this->relative(...), $this->viewPaths())), 'Maak resources/views/layouts/app.blade.php met de componenten uit AGENTS.md.');
+            // The SDK's own pages come with a small layout (head, content section, scripts): a fresh app needs none of its own.
+            if (! ($autoPages && Layout::name() === Layout::PACKAGE)) {
+                $this->add(self::FAIL, 'Geen layout met <head> gevonden in ' . implode(', ', array_map($this->relative(...), $this->viewPaths())), 'Maak resources/views/layouts/app.blade.php met <x-content::head /> in <head> en <x-content::scripts /> voor </body> (zie AGENTS.md, stap "Layout"), of laat de SDK de pagina\'s tonen met zijn eigen layout (FSC_AUTO_PAGES=true).');
 
-            return;
+                return;
+            }
+
+            $this->add(self::OK, 'Geen eigen layout: de pagina\'s van de SDK gebruiken zijn standaardlayout (' . Layout::PACKAGE . ')');
         }
 
+        // Two accepted shapes: the pair `head` + `scripts`, or the old five that each did one part.
         $required = [
             '<x-content::meta' => 'head',
             '<x-content::head' => 'head',
@@ -382,6 +784,15 @@ final class Doctor
 
         foreach ($layouts as $path => $contents) {
             $headEnd = (int) stripos($contents, '</head>');
+            $head = strpos($contents, '<x-content::head');
+            $name = $this->relative($path);
+
+            if ($head !== false && $head < $headEnd && str_contains($contents, '<x-content::scripts')) {
+                $this->add(self::OK, "Layout {$name} heeft head en scripts");
+
+                continue;
+            }
+
             $missing = [];
             $misplaced = [];
             foreach ($required as $tag => $where) {
@@ -393,19 +804,28 @@ final class Doctor
                 }
             }
 
-            $name = $this->relative($path);
             if ($missing === [] && $misplaced === []) {
                 $this->add(self::OK, "Layout {$name} heeft meta, head, errors, body-end en analytics");
-            } else {
-                $this->add(self::FAIL, "Layout {$name} mist: " . implode(', ', [...$missing, ...$misplaced]), 'Zie AGENTS.md, stap "Layout".');
+
+                continue;
             }
+
+            // A layout that uses none of the old-only components is on its way to the new pair: name what that pair still misses.
+            $oldOnly = ['<x-content::meta', '<x-content::errors', '<x-content::body-end', '<x-content::analytics'];
+            if (array_filter($oldOnly, static fn (string $tag): bool => str_contains($contents, $tag)) === []) {
+                $missing = $head === false ? ['<x-content::head />'] : [];
+                $misplaced = $head !== false && $head > $headEnd ? ['<x-content::head /> hoort in <head>'] : [];
+
+                if (! str_contains($contents, '<x-content::scripts')) {
+                    $missing[] = '<x-content::scripts />';
+                }
+            }
+
+            $this->add(self::FAIL, "Layout {$name} mist: " . implode(', ', [...$missing, ...$misplaced]), 'Zie AGENTS.md, stap "Layout": <x-content::head /> in <head> en <x-content::scripts /> voor </body>.');
         }
 
-        if ($this->viewsContain('fsc:consent')) {
-            $this->add(self::OK, 'Cookiebanner gevonden (stuurt fsc:consent)');
-        } else {
-            $this->add(self::WARN, 'Geen cookiebanner gevonden (geen view stuurt fsc:consent)', 'Zonder banner draait geen code met toestemming (eigen code, heatmaps). Zie AGENTS.md, "Cookiebanner".');
-        }
+        $this->checkAutoLayout($autoPages);
+        $this->checkBanner();
 
         foreach (['404', '503'] as $code) {
             if ($this->app['view']->exists("errors.{$code}")) {
@@ -414,6 +834,9 @@ final class Doctor
                 if ($code === '404') {
                     $this->checkNotFoundHook();
                 }
+            } elseif ($autoPages && Auto::on('errors')) {
+                // The SDK serves the pages too, so its error pages (same layout) fit; a site with pages of its own keeps the warning.
+                $this->add(self::OK, "Foutpagina errors/{$code} van de SDK (automatisch)");
             } else {
                 $this->add(self::WARN, "Geen eigen foutpagina errors/{$code}.blade.php", $code === '404'
                     ? 'Laravel toont dan zijn kale standaardpagina; maak er een in de huisstijl: @extends(\'layouts.app\', [\'fscStatus\' => 404]) of data-fsa-404 op <html>.'
@@ -426,6 +849,138 @@ final class Doctor
                 $this->add(self::WARN, 'View ' . $this->relative($path) . ' gebruikt de volledige URL met query', 'Bouw canonical, og:url en deellinks uit het pad: de query kan ?fscn= en utm-waarden bevatten.');
             }
         }
+    }
+
+    /**
+     * The layout the SDK's own views extend (`content.auto.layout`, else `layouts.app`, else the package layout) has to exist and to print the
+     * configured section; without it every automatic page renders empty. Only where the SDK's pages are in use. A layout without the SDK's
+     * container class and without `content.auto.wrap` puts the content in the fallback width `.fsc-wrap`.
+     */
+    private function checkAutoLayout(bool $autoPages): void
+    {
+        if (! $autoPages) {
+            return;
+        }
+
+        $name = Layout::name();
+
+        if ($name === Layout::PACKAGE) {
+            return;
+        }
+
+        $configured = Auto::layout();
+
+        try {
+            $file = $this->app['view']->getFinder()->find($name);
+        } catch (Throwable) {
+            $file = null;
+        }
+
+        if (! is_string($file) || ! is_file($file)) {
+            $this->add(self::FAIL, "content.auto.layout ({$name}) bestaat niet", $configured !== null
+                ? 'De standaardpagina\'s van de SDK extenden deze view. Maak hem, of haal FSC_AUTO_LAYOUT weg (dan gebruikt de SDK layouts.app, of zijn eigen layout).'
+                : 'De standaardpagina\'s van de SDK extenden deze view.');
+
+            return;
+        }
+
+        $contents = (string) file_get_contents($file);
+        $section = Auto::section();
+
+        if (preg_match('/@yield\(\s*[\'"]' . preg_quote($section, '/') . '[\'"]/', $contents) !== 1) {
+            $this->add(self::FAIL, "Layout {$name} heeft geen @yield('{$section}'): de standaardpagina's van de SDK blijven leeg", "Zet @yield('{$section}') op de plek van de inhoud, of zet content.auto.section in config/content.php op de naam die de layout wel heeft, of publiceer de views (php artisan vendor:publish --tag=content-views) en pas ze aan.");
+
+            return;
+        }
+
+        $this->add(self::OK, "Layout {$name} heeft @yield('{$section}') voor de standaardpagina's van de SDK");
+
+        if (Auto::wrap() === null && ! str_contains($contents, 'fsc-wrap') && ! $this->siteAssetsContain('fsc-wrap')) {
+            $this->add(self::WARN, 'De standaardpagina\'s van de SDK staan in de terugvalbreedte (.fsc-wrap) in plaats van in de contentbreedte van de site', 'Zet FSC_AUTO_WRAP op de klassen van de container van de site (bijvoorbeeld "wrap max-w-5xl"), of stijl .fsc-wrap zelf.');
+        }
+    }
+
+    /** Whether the site's own CSS or JS (resources/css, resources/js) mentions a string. */
+    private function siteAssetsContain(string $needle): bool
+    {
+        $dirs = array_values(array_filter([$this->app->resourcePath('css'), $this->app->resourcePath('js')], 'is_dir'));
+
+        if ($dirs === []) {
+            return false;
+        }
+
+        foreach (Finder::create()->files()->in($dirs)->size('< 2M')->notPath(['build', 'vendor']) as $file) {
+            if (str_contains((string) file_get_contents($file->getRealPath()), $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The site's own banner: a view of the site that sends `fsc:consent`. The published copy of the SDK banner lives under `vendor/` and is
+     * not listed by {@see views()}, so a customised SDK banner counts as the SDK's.
+     */
+    private function ownBanner(): bool
+    {
+        return $this->viewsContain('fsc:consent');
+    }
+
+    /**
+     * The SDK's banner is printed by `<x-content::scripts />`: some layout of the site has it (without `consent="false"`), or the SDK's own
+     * pages are in use with the package layout. Needs the `consent` feature on.
+     */
+    private function packageBanner(): bool
+    {
+        if (! Auto::on('consent')) {
+            return false;
+        }
+
+        if ($this->autoPagesInUse() && Layout::name() === Layout::PACKAGE) {
+            return true;
+        }
+
+        foreach ($this->layouts() as $contents) {
+            if (preg_match_all('/<x-content::scripts\b(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>/s', $contents, $tags) < 1) {
+                continue;
+            }
+
+            foreach ($tags[0] as $tag) {
+                if (preg_match('/\s:?consent\s*=\s*["\']?\s*(?:false|0)\b/i', $tag) !== 1) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function checkBanner(): void
+    {
+        $own = $this->ownBanner();
+
+        if ($own && $this->packageBanner()) {
+            $this->add(self::WARN, 'Twee cookiebanners: een eigen banner (stuurt fsc:consent) en die van de SDK (<x-content::scripts />)', 'Houd er één over. Blijft de eigen banner, zet dan FSC_AUTO_CONSENT=false (of <x-content::scripts :consent="false" />); blijft die van de SDK, haal dan de eigen weg.');
+        } elseif ($own) {
+            $this->add(self::OK, 'Cookiebanner gevonden (stuurt fsc:consent)');
+        } elseif (! $this->packageBanner()) {
+            $this->add(self::WARN, 'Geen cookiebanner gevonden (geen view stuurt fsc:consent)', 'Zonder banner draait geen code met toestemming (eigen code, heatmaps). Zet <x-content::scripts /> voor </body> (de SDK toont dan zijn banner), of bouw een eigen volgens AGENTS.md, "Cookiebanner".');
+        }
+    }
+
+    /**
+     * The headers the SDK adds to HTML pages by itself (preconnect to the Hub, `X-FSC-SDK`): informational, nothing to build.
+     */
+    private function checkResponseHeaders(): void
+    {
+        $state = static fn (bool $on): string => $on ? 'aan' : 'uit';
+
+        $this->add(
+            self::INFO,
+            'Antwoordheaders: preconnect naar de Hub ' . $state((bool) $this->config('content.response_headers.preconnect', true))
+                . ' (FSC_PRECONNECT), SDK-versie ' . $state((bool) $this->config('content.response_headers.version', true)) . ' (FSC_VERSION_HEADER)'
+        );
     }
 
     // --- Portal preview -------------------------------------------------------------------------------------------------------
@@ -451,7 +1006,7 @@ final class Doctor
 
         $this->add(self::OK, 'Voorbeeld vanuit het portaal staat aan (POST ' . PreviewRequest::base() . ')');
 
-        if ($this->viewsContain('fsc:consent') && ! $this->bannerKnowsPreview()) {
+        if ($this->ownBanner() && ! $this->bannerKnowsPreview()) {
             $this->add(self::WARN, 'Cookiebanner verbergt zich niet in het voorbeeld', 'Verberg de banner als <html> het attribuut data-fsc-preview heeft, bv. html[data-fsc-preview] #fsc-consent { display: none !important; }. Zie AGENTS.md, "Voorbeeld vanuit het portaal".');
         }
 
@@ -525,6 +1080,78 @@ final class Doctor
                 $this->add(self::WARN, "CSP-middleware {$class} staat in de globale middleware", 'Die draait ook op /_fsc/h (afgeschermde HTML-codeblokken) en vervangt daar de eigen sandbox-policy. Zet hem in de web-groep: $middleware->web(append: [' . $class . '::class]).');
             }
         }
+    }
+
+    /**
+     * `<x-content::page-blocks>` needs `wrap="<the site's container classes>"`: blocks rendered by a default view of the SDK are wrapped in it. Without
+     * it they sit in the fallback `.fsc-wrap` (72rem, 1rem padding), which only matches a site by accident. Checked statically on the site's views:
+     * a tag without `wrap=` is only fine when the site has its own view for every block type the SDK has a default view for (the `views` prop,
+     * `content.blocks.<type>` or `resources/views/vendor/content/blocks`). A warning, never a failure.
+     */
+    private function checkPageBlocksWidth(): void
+    {
+        $withoutWrap = [];
+        $covered = [];
+        $uses = false;
+
+        foreach ($this->views() as $path => $contents) {
+            if (preg_match_all('/<x-content::page-blocks\b(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>/s', $contents, $tags) < 1) {
+                continue;
+            }
+
+            $uses = true;
+
+            foreach ($tags[0] as $tag) {
+                if (preg_match('/\s:?wrap\s*=/', $tag) !== 1) {
+                    $withoutWrap[] = $this->relative($path);
+                }
+
+                if (preg_match_all('/[\'"]([A-Za-z][A-Za-z0-9]*)[\'"]\s*=>/', $tag, $keys) > 0) {
+                    $covered = [...$covered, ...$keys[1]];
+                }
+            }
+        }
+
+        if (!$uses) {
+            return;
+        }
+
+        $withoutWrap = array_values(array_unique($withoutWrap));
+
+        if ($withoutWrap === []) {
+            $this->add(self::OK, '<x-content::page-blocks> krijgt wrap (de standaardblokken staan in de contentbreedte van de site)');
+
+            return;
+        }
+
+        foreach ((array) $this->config('content.blocks', []) as $type => $view) {
+            $covered[] = (string) $type;
+        }
+
+        $defaults = [];
+        foreach (glob(dirname(__DIR__, 2) . '/resources/views/blocks/*.blade.php') ?: [] as $file) {
+            $defaults[] = basename($file, '.blade.php');
+        }
+
+        foreach ($this->viewPaths() as $path) {
+            foreach (glob($path . '/vendor/content/blocks/*.blade.php') ?: [] as $file) {
+                $covered[] = basename($file, '.blade.php');
+            }
+        }
+
+        $missing = array_values(array_diff($defaults, $covered));
+
+        if ($missing === []) {
+            $this->add(self::OK, '<x-content::page-blocks> zonder wrap, maar de site heeft een eigen view voor elk bloktype');
+
+            return;
+        }
+
+        $this->add(
+            self::WARN,
+            '<x-content::page-blocks> zonder wrap in ' . implode(', ', $withoutWrap),
+            'De blokken met een standaardview van de SDK (' . implode(', ', array_slice($missing, 0, 5)) . (count($missing) > 5 ? ', ...' : '') . ') vallen dan in de terugvalbreedte (.fsc-wrap: 72rem, 1rem marge) in plaats van in de contentbreedte van de site. Geef de container van de site mee: <x-content::page-blocks wrap="wrap" ...> (de klassen van je eigen container, bijvoorbeeld "wrap max-w-5xl"). Zie AGENTS.md, A18.',
+        );
     }
 
     /** @return list<string> the site's own PHP files that could set response headers: app/, bootstrap/app.php, routes/ and config/ */
@@ -692,11 +1319,20 @@ final class Doctor
             if ($modules !== []) {
                 $this->add(self::INFO, 'Bouw voor elke module hierboven de sectie "Als de module ... aanstaat" uit AGENTS.md');
             }
+
+            $default = is_string($project['defaultLocale'] ?? null) && $project['defaultLocale'] !== '' ? $project['defaultLocale'] : null;
+            $locales = array_values(array_filter((array) ($project['locales'] ?? []), static fn ($locale): bool => is_string($locale) && $locale !== ''));
+            if ($default !== null || $locales !== []) {
+                $others = array_values(array_diff($locales, [(string) $default]));
+                $this->add(self::INFO, 'Talen van het project: ' . ($default ?? 'geen standaardtaal') . ' (standaard)' . ($others === [] ? ', geen prefix in de paden' : ', met pad-prefix: ' . implode(', ', $others)));
+            }
         } catch (ContentException $e) {
             $this->add(self::FAIL, 'De Hub weigert of is onbereikbaar (' . $e->errorCode() . ', HTTP ' . $e->status() . ')', 'Controleer FSC_SERVER_TOKEN en FSC_API_URL.');
 
             return;
         }
+
+        $seo = null;
 
         try {
             $seo = $client->getSeo(['cache' => false]);
@@ -707,7 +1343,144 @@ final class Doctor
                 $this->add(self::OK, "canonicalOrigin is {$origin}");
             }
         } catch (ContentException $e) {
+            $seo = null;
             $this->add(self::WARN, 'SEO-instellingen niet leesbaar (' . $e->errorCode() . ')', 'Staat de module seo aan voor dit project?');
+        }
+
+        $this->checkVisitorVerification($project);
+        $this->checkUploadLimit($project);
+        $this->checkSitemap($seo);
+    }
+
+    /**
+     * What the Hub knows about the visitor pages of this site (`siteProxy` in the project read): verified since when, or not yet. Online only.
+     *
+     * @param array<string, mixed> $project
+     */
+    private function checkVisitorVerification(array $project): void
+    {
+        $status = is_array($project['siteProxy'] ?? null) ? $project['siteProxy'] : null;
+        $verified = $status !== null && ($status['verified'] ?? false) === true;
+
+        if (! Auto::on('visitor_pages')) {
+            if ($verified) {
+                $this->add(self::WARN, 'Bezoekerspagina\'s staan uit, maar de Hub houdt deze site nog voor geverifieerd', 'De Hub merkt het bij de eerstvolgende controle (de verificatieroute geeft nu 404); kies "Controleer site" in het portaal om het meteen te laten gaan.');
+            }
+
+            return;
+        }
+
+        if ($status === null) {
+            $this->add(self::INFO, 'Bezoekerspagina\'s: de Hub geeft geen verificatiestatus (een oudere Hub), de links in mails blijven op de Hub');
+
+            return;
+        }
+
+        if ($verified) {
+            $origin = is_string($status['origin'] ?? null) ? $status['origin'] : '';
+            $this->add(self::OK, 'Bezoekerspagina\'s: geverifieerd door de Hub sinds ' . self::dutchTime($status['verifiedAt'] ?? null) . ($origin !== '' ? " ({$origin}" . (is_int($status['proxyVersion'] ?? null) ? ', proxy ' . $status['proxyVersion'] : '') . ')' : ''));
+
+            return;
+        }
+
+        $failed = is_int($status['failedProbes'] ?? null) ? $status['failedProbes'] : 0;
+        $origin = is_string($status['origin'] ?? null) ? $status['origin'] : '';
+
+        $this->add(self::INFO, 'Bezoekerspagina\'s: nog niet geverifieerd door de Hub, de links in mails blijven op de Hub', match (true) {
+            $origin === '' => 'Zet de canonicalOrigin (het live https-adres) in de SEO-instellingen van de Hub: de Hub controleert dat adres en alleen als het deze site bereikt gaan de links naar het domein van de site.',
+            $failed > 0 => "De Hub vroeg {$origin}/_fsc/x/verify en kreeg {$failed}x geen bevestiging terug. Controleer dat dit adres deze site bereikt (www of kaal domein, Cloudflare-regels, een route van de site op dat pad) en kies daarna \"Controleer site\" in het portaal.",
+            default => "De Hub controleert {$origin} na een wijziging van de canonicalOrigin en daarna elke dag; kies \"Controleer site\" in het portaal om het nu te doen. Zolang het adres nog niet naar deze site wijst (een testadres) hoort dit zo.",
+        });
+    }
+
+    /**
+     * `FSC_UPLOAD_MAX_MB` against the Hub's per-file limit of a ticket reply. Online only: the module list says whether tickets are on.
+     *
+     * @param array<string, mixed> $project
+     */
+    private function checkUploadLimit(array $project): void
+    {
+        if (! in_array('tickets', (array) ($project['modules'] ?? []), true) || ! Auto::on('visitor_pages')) {
+            return;
+        }
+
+        $raw = getenv('FSC_UPLOAD_MAX_MB');
+        $raw = is_string($raw) && $raw !== '' ? $raw : env('FSC_UPLOAD_MAX_MB');
+
+        if ($raw !== null && $raw !== '' && (! is_numeric($raw) || (int) $raw < 1)) {
+            return;
+        }
+
+        $limit = $raw === null || $raw === '' ? 20 : (int) $raw;
+
+        if ($limit < self::HUB_TICKET_FILE_MB) {
+            $this->add(self::WARN, 'FSC_UPLOAD_MAX_MB is ' . $limit . ' MB, onder de ' . self::HUB_TICKET_FILE_MB . ' MB per bijlage die een ticket toestaat', 'Zet FSC_UPLOAD_MAX_MB op minstens ' . self::HUB_TICKET_FILE_MB . ' (standaard 20): een grotere bijlage wordt door de pod geweigerd voordat de Hub haar ziet. Boven de 20 MB ook de geheugenlimiet van de pod verhogen.');
+        } else {
+            $this->add(self::OK, 'FSC_UPLOAD_MAX_MB is ' . $limit . ' MB: genoeg voor de bijlagen van tickets (' . self::HUB_TICKET_FILE_MB . ' MB per bestand)');
+        }
+    }
+
+    /** An ISO time from the Hub as `d-m-Y H:i` in Dutch time; the raw text when it cannot be read. */
+    private static function dutchTime(mixed $iso): string
+    {
+        if (! is_string($iso) || $iso === '') {
+            return 'een onbekend moment';
+        }
+
+        try {
+            return (new \DateTimeImmutable($iso))->setTimezone(new \DateTimeZone('Europe/Amsterdam'))->format('d-m-Y H:i');
+        } catch (Throwable) {
+            return $iso;
+        }
+    }
+
+    /**
+     * The sitemap as the app serves it (through its own HTTP kernel, so a hand-built route counts too): counts the `<url>` entries and tells
+     * the cases of an empty sitemap apart with the project's SEO settings. Online only: the sitemap asks the Hub.
+     *
+     * @param array<string, mixed>|null $seo the SEO settings, null when they could not be read
+     */
+    private function checkSitemap(?array $seo): void
+    {
+        if ($this->match('GET', '/sitemap.xml') === null) {
+            return;
+        }
+
+        try {
+            $response = $this->app->make(HttpKernel::class)->handle(Request::create('/sitemap.xml', 'GET'));
+        } catch (Throwable $e) {
+            $this->add(self::FAIL, 'GET /sitemap.xml geeft een fout (' . $e::class . ')');
+
+            return;
+        }
+
+        if ($response->getStatusCode() !== 200) {
+            $this->add(self::FAIL, 'GET /sitemap.xml geeft ' . $response->getStatusCode(), $response->getStatusCode() === 503
+                ? 'De sitemap vraagt de Hub en die antwoordde niet: controleer FSC_SERVER_TOKEN, FSC_API_URL en de module seo.'
+                : 'De sitemap hoort 200 met XML te geven.');
+
+            return;
+        }
+
+        $count = preg_match_all('/<url[\s>]/', (string) $response->getContent());
+        $indexable = $seo === null ? null : ($seo['robotsIndex'] ?? true) !== false;
+
+        if ($count > 0) {
+            $this->add(self::OK, "sitemap.xml bevat {$count} " . ($count === 1 ? 'URL' : 'URL\'s'));
+        } elseif ($indexable === false) {
+            $this->add(self::INFO, 'sitemap is leeg omdat robotsIndex uit staat (testsite)');
+        } elseif ($indexable === true) {
+            $this->add(self::FAIL, 'sitemap.xml is leeg terwijl robotsIndex aan staat', 'Een site zonder URL\'s in de sitemap wordt niet gevonden: controleer de pagina\'s in de Hub (gepubliceerd?), de module seo en of de eigen routes in de web-groep staan.');
+        } else {
+            $this->add(self::WARN, 'sitemap.xml is leeg en robotsIndex kon niet gelezen worden', 'Controleer de SEO-instellingen van de Hub (module seo).');
+        }
+
+        // A live site that still says noindex: the canonical origin is this very site, and the project is not indexable.
+        $origin = is_array($seo) ? (string) ($seo['canonicalOrigin'] ?? '') : '';
+        $appHost = (string) parse_url((string) $this->config('app.url'), PHP_URL_HOST);
+
+        if ($indexable === false && $this->production() && $origin !== '' && $appHost !== '' && strcasecmp((string) parse_url($origin, PHP_URL_HOST), $appHost) === 0) {
+            $this->add(self::WARN, 'robotsIndex staat uit terwijl canonicalOrigin het adres van deze site is (' . $origin . '): de live site staat nog op noindex', 'Zet robotsIndex aan in de SEO-instellingen van de Hub zodra de site live is.');
         }
     }
 }
