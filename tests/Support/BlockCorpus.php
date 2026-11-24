@@ -84,6 +84,8 @@ final class BlockCorpus implements Transport
             $path === '/articles' => ['articles' => array_map(static fn (int $i): array => ['slug' => "bericht-{$i}", 'title' => "Nieuwsbericht {$i}", 'excerpt' => 'Een samenvatting van het bericht, in een of twee zinnen.', 'locale' => 'nl', 'publishedAt' => "2026-11-0{$i}T09:00:00.000Z", 'cover' => $cover('m' . $i)], [1, 2, 3]), 'page' => 1, 'limit' => 3, 'total' => 3],
             $path === '/seo' => ['seo' => ['articlePathTemplate' => '/nieuws/{slug}']],
             $path === '/sitemap' => ['entries' => []],
+            // Every module the corpus blocks need is on: the default newsletterSignup view renders nothing while `newsletter` is off.
+            $path === '/project' => ['project' => ['name' => 'Site'], 'modules' => ['pages', 'articles', 'events', 'appointments', 'faq', 'products', 'forms', 'newsletter']],
             str_starts_with($path, '/forms/') => ['form' => [
                 'key' => 'contact', 'name' => 'Contact', 'honeypotField' => 'website', 'successMessage' => 'ok', 'confirmEnabled' => false, 'turnstileSiteKey' => null,
                 'fields' => [
