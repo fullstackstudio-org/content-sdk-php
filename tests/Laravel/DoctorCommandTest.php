@@ -347,7 +347,22 @@ final class DoctorCommandTest extends LaravelTestCase
         $failures = $this->failures($results);
         self::assertContains('GET /sitemap.xml ontbreekt', $failures);
         self::assertContains('GET /api/health ontbreekt', $failures);
-        self::assertContains('Geen route voor pagina\'s uit de Hub: niets toont de pagina\'s van het project', $failures);
+        // FSC_AUTO_PAGES=false is a choice: a warning, not a failure.
+        self::assertNotContains('Geen route voor pagina\'s uit de Hub: niets toont de pagina\'s van het project', $failures);
+        $this->assertLine($results, Doctor::WARN, 'Geen route voor pagina\'s uit de Hub');
+    }
+
+    public function testPagesSwitchedOffWithOwnRoutesInCustomGroupsIsNotAFailure(): void
+    {
+        $this->site(static function (Router $router): void {
+            $router->middleware('site')->get('/over-ons', fn () => 'x');
+            $router->middleware('forms')->get('/contact', fn () => 'x');
+        }, ['content.auto.pages' => false]);
+
+        $results = $this->results();
+
+        self::assertNotContains('Geen route voor pagina\'s uit de Hub: niets toont de pagina\'s van het project', $this->failures($results));
+        $this->assertLine($results, Doctor::WARN, 'Geen catch-all route voor pagina\'s uit de Hub');
     }
 
     public function testASiteWithOwnRoutesButPagesSwitchedOffOnlyWarnsAboutTheMissingCatchAll(): void
@@ -429,6 +444,44 @@ final class DoctorCommandTest extends LaravelTestCase
         $this->assertLine($results, Doctor::INFO, 'De banner van de SDK staat uit (FSC_AUTO_CONSENT=false)');
     }
 
+    public function testAnOwnBannerWithACustomConsentEventCounts(): void
+    {
+        $this->layoutWith('<x-content::head />', "@include('partials.consent')");
+        file_put_contents($this->views . '/partials/consent.blade.php', "<script>window.dispatchEvent(new CustomEvent('fss:consent', {detail: c}));</script>");
+        $this->site(null, ['content.analytics.consent_event' => 'fss:consent']);
+
+        $results = $this->results();
+        $this->assertLine($results, Doctor::OK, 'Cookiebanner gevonden (stuurt fss:consent)');
+        self::assertNull($this->statusOf($results, 'Geen cookiebanner gevonden'));
+
+        // Without the config the custom name is not a banner of ours.
+        $this->site();
+        $this->assertLine($this->results(), Doctor::WARN, 'Geen cookiebanner gevonden');
+    }
+
+    public function testAnOwnBannerInResourcesJsCounts(): void
+    {
+        $js = $this->app->resourcePath('js');
+        $existed = is_dir($js);
+        @mkdir($js, 0777, true);
+        $file = $js . '/consent-banner-test.js';
+
+        try {
+            $this->layoutWith('<x-content::head />', '');
+            file_put_contents($file, "window.dispatchEvent(new CustomEvent('fss:consent', { detail: choice }));");
+            $this->site(null, ['content.analytics.consent_event' => 'fss:consent']);
+
+            $results = $this->results();
+            $this->assertLine($results, Doctor::OK, 'Cookiebanner gevonden (stuurt fss:consent)');
+            self::assertNull($this->statusOf($results, 'Geen cookiebanner gevonden'));
+        } finally {
+            @unlink($file);
+            if (! $existed) {
+                @rmdir($js);
+            }
+        }
+    }
+
     public function testNoBannerAtAllIsStillAWarningAndTheHintNamesTheScriptsComponent(): void
     {
         $this->layoutWith('<x-content::head />', '');
@@ -468,10 +521,16 @@ final class DoctorCommandTest extends LaravelTestCase
         $this->site(null, ['content.auto.layout' => 'layouts.missing']);
         $this->assertFailure('content.auto.layout (layouts.missing) bestaat niet');
 
-        // A layout without the section: every automatic page would render empty.
-        file_put_contents($this->views . '/layouts/app.blade.php', "<html><head><x-content::head /></head><body>{{ \$slot }}<x-content::scripts /></body></html>");
+        // A layout without the section (and no `$slot`): every automatic page would render empty.
+        file_put_contents($this->views . '/layouts/app.blade.php', "<html><head><x-content::head /></head><body>@yield('main')<x-content::scripts /></body></html>");
         $this->site();
         $this->assertFailure("heeft geen @yield('content'): de standaardpagina's van de SDK blijven leeg");
+
+        // A component layout (`{{ $slot }}`) is fine: the SDK's views hand their content over as `$slot`.
+        file_put_contents($this->views . '/layouts/app.blade.php', "<html><head><x-content::head /></head><body>{{ \$slot }}<x-content::scripts /></body></html>");
+        $this->site();
+        self::assertSame([], $this->failures($this->results()));
+        $this->assertLine($this->results(), Doctor::OK, 'is een componentlayout');
 
         // The section is configurable.
         file_put_contents($this->views . '/layouts/app.blade.php', "<html><head><x-content::head /></head><body>@yield(\"main\")<x-content::scripts /></body></html>");
@@ -488,6 +547,28 @@ final class DoctorCommandTest extends LaravelTestCase
             $router->get('/{path}', fn () => 'page')->where('path', '.*');
         });
         self::assertSame([], $this->failures($this->results()));
+    }
+
+    public function testAStatelessContentRouteWarnsAboutALayoutThatNeedsTheSession(): void
+    {
+        $this->layoutWith('<x-content::head />', "@error('email') {{ \$message }} @enderror <meta name=\"csrf-token\" content=\"{{ csrf_token() }}\"> <x-content::scripts />");
+
+        // The default (`web`): no warning.
+        $this->site();
+        foreach ($this->results() as $result) {
+            self::assertStringNotContainsString('stateless', $result['label']);
+        }
+
+        // The cookie free preset: LET OP, naming what the layout uses.
+        $this->site(null, ['content.auto.middleware' => 'stateless']);
+        $this->assertLine($this->results(), Doctor::WARN, "gebruikt @error, csrf_token( terwijl de contentpagina's stateless zijn");
+
+        // A layout without any of them: no warning.
+        $this->layoutWith('<x-content::head />', '<x-content::scripts />');
+        $this->site(null, ['content.auto.middleware' => 'stateless']);
+        foreach ($this->results() as $result) {
+            self::assertStringNotContainsString('stateless', $result['label']);
+        }
     }
 
     public function testAnEmptyWrapOnASiteLayoutIsAWarningUnlessTheLayoutOrTheCssKnowsFscWrap(): void
@@ -623,6 +704,91 @@ final class DoctorCommandTest extends LaravelTestCase
         // Production, but another host: a test site on its own address, nothing to warn about.
         $this->hub(['robotsIndex' => false, 'entries' => []], $seo);
         self::assertNull($this->statusOf($this->onlineResults(), 'noindex'));
+    }
+
+    // --- Content language of a multilingual project, online -----------------------------------------------------------------------
+
+    /** @var array<string, mixed> */
+    private const MULTILINGUAL = ['name' => 'Voorbeeld', 'defaultLocale' => 'nl', 'locales' => ['nl', 'en'], 'modules' => ['pages', 'seo']];
+
+    private function ownRoutesSite(): void
+    {
+        $this->layoutWith('<x-content::head />', '<x-content::scripts />');
+        $this->site(static function (Router $router): void {
+            $router->middleware('web')->group(static fn () => $router->get('/over-ons', fn () => 'x'));
+        }, ['content.auto.pages' => false]);
+    }
+
+    public function testAMultilingualProjectWhoseSiteNeverSetsAContentLocaleIsAWarning(): void
+    {
+        $this->ownRoutesSite();
+        $this->hub(['robotsIndex' => true, 'entries' => [['path' => '/']]], ['robotsIndex' => true], 200, self::MULTILINGUAL);
+
+        $results = $this->onlineResults();
+
+        $this->assertLine($results, Doctor::WARN, 'Het project is meertalig (nl, en), maar de site zet nergens een inhoudstaal');
+        self::assertNull($this->statusOf($results, 'Meertalig project'));
+        $this->assertLine($results, Doctor::INFO, 'Talen van het project: nl (standaard), met pad-prefix: en');
+    }
+
+    public function testTheWarningNamesTheFixAndTheSectionOfAgentsMd(): void
+    {
+        $this->ownRoutesSite();
+        $this->hub(['entries' => []], [], 200, self::MULTILINGUAL);
+
+        foreach ($this->onlineResults() as $result) {
+            if ($result['status'] === Doctor::WARN && str_contains($result['label'], 'inhoudstaal')) {
+                self::assertStringContainsString('Content::setLocale($locale)', (string) $result['hint']);
+                self::assertStringContainsString('Meertalige teksten', (string) $result['hint']);
+
+                return;
+            }
+        }
+
+        self::fail('No warning about the content locale.');
+    }
+
+    public function testAMultilingualProjectOnTheSdkPagesIsFine(): void
+    {
+        $this->layoutWith('<x-content::head />', '<x-content::scripts />');
+        $this->site();
+        $this->hub(['robotsIndex' => true, 'entries' => [['path' => '/']]], ['robotsIndex' => true], 200, self::MULTILINGUAL);
+
+        $results = $this->onlineResults();
+
+        $this->assertLine($results, Doctor::OK, 'Meertalig project (nl, en): de pagina\'s van de SDK zetten de inhoudstaal zelf');
+        self::assertNull($this->statusOf($results, 'nergens een inhoudstaal'));
+    }
+
+    public function testAViewOrRouteThatSetsTheContentLocaleSilencesTheWarning(): void
+    {
+        $this->ownRoutesSite();
+        file_put_contents($this->views . '/partials/lang.blade.php', "@php(\\FullStackStudio\\Content\\Laravel\\Facades\\Content::setLocale(app()->getLocale()))");
+        $this->hub(['entries' => []], [], 200, self::MULTILINGUAL);
+
+        $results = $this->onlineResults();
+
+        $this->assertLine($results, Doctor::OK, 'Meertalig project (nl, en): de site zet een inhoudstaal');
+        self::assertNull($this->statusOf($results, 'nergens een inhoudstaal'));
+    }
+
+    public function testASingleLanguageProjectNeverGetsTheContentLocaleLine(): void
+    {
+        $this->ownRoutesSite();
+        $this->hub(['entries' => []], [], 200);
+
+        $results = $this->onlineResults();
+
+        self::assertNull($this->statusOf($results, 'inhoudstaal'));
+        self::assertNull($this->statusOf($results, 'Meertalig project'));
+    }
+
+    public function testOfflineNeverChecksTheContentLocale(): void
+    {
+        $this->ownRoutesSite();
+        $this->hub(['entries' => []], [], 200, self::MULTILINGUAL);
+
+        self::assertNull($this->statusOf($this->results(), 'inhoudstaal'));
     }
 
     public function testOnlineSitemapWhenTheHubFailsIsAFailure(): void
@@ -797,6 +963,32 @@ final class DoctorCommandTest extends LaravelTestCase
         $this->artisan('fsc:doctor', ['--skip-env' => true])->assertExitCode(0);
     }
 
+    public function testAFreshSiteWithoutWebhookSecretHasNoWebhookFailureOfItsOwn(): void
+    {
+        // A fresh `content:install` site: no secret yet, so the route is not registered (it follows the secret) and the doctor must not fail on it.
+        $this->site(null, ['content.webhook.enabled' => false, 'content.webhook.secret' => '']);
+
+        $skipped = $this->results(false);
+        $this->assertLine($skipped, Doctor::INFO, 'Webhookroute volgt zodra FSC_WEBHOOK_SECRET gezet is');
+        self::assertNull($this->statusOf($skipped, 'Webhookroute ontbreekt'));
+        self::assertNotContains('Webhookroute ontbreekt', $this->failures($skipped));
+
+        // Before going live (without --skip-env) the missing secret is the one failure, with the way out in the hint.
+        $this->assertLine($this->results(), Doctor::FAIL, 'FSC_WEBHOOK_SECRET ontbreekt');
+        self::assertNull($this->statusOf($this->results(), 'Webhookroute ontbreekt'));
+    }
+
+    public function testASecretRegistersTheWebhookRouteAndAnExplicitOffWithASecretIsTheFailure(): void
+    {
+        // The route follows the secret, whatever FSC_WEBHOOK_ENABLED did before: enabled is derived from the secret in the package config.
+        $this->site(null, ['content.webhook.enabled' => true, 'content.webhook.secret' => 'fsc_whsec_abc']);
+        $this->assertLine($this->results(), Doctor::OK, 'Webhookroute POST /content/webhook is geregistreerd');
+        $this->assertLine($this->results(), Doctor::OK, 'FSC_WEBHOOK_SECRET is gezet');
+
+        $this->site(null, ['content.webhook.enabled' => false, 'content.webhook.secret' => 'fsc_whsec_abc']);
+        $this->assertLine($this->results(), Doctor::FAIL, 'Webhookroute ontbreekt');
+    }
+
     public function testASecretInAViewFails(): void
     {
         $this->completeSite();
@@ -860,6 +1052,42 @@ final class DoctorCommandTest extends LaravelTestCase
         file_put_contents($this->public . '/.htaccess', "Header always set X-Frame-Options SAMEORIGIN\n");
 
         self::assertSame(Doctor::WARN, $this->statusOf($this->results(), 'X-Frame-Options of frame-ancestors buiten PHP in'));
+    }
+
+    public function testAFramingCommentInAServerConfigIsNotAHeader(): void
+    {
+        $this->completeSite();
+        file_put_contents($this->public . '/.htaccess', "# X-Frame-Options is set in PHP, not here\n// frame-ancestors too\n");
+
+        self::assertNull($this->statusOf($this->results(), 'X-Frame-Options of frame-ancestors buiten PHP in'));
+    }
+
+    public function testAViewThatOnlyListensForTheConsentEventIsNotABanner(): void
+    {
+        $this->layoutWith('<x-content::head />', "@include('partials.gtm')\n<x-content::scripts />");
+        file_put_contents($this->views . '/partials/gtm.blade.php', "<script>window.addEventListener('fsc:consent', function (e) { gtag('consent', 'update', e.detail); });</script>");
+        $this->site();
+
+        $results = $this->results();
+        self::assertNull($this->statusOf($results, 'Twee cookiebanners'));
+        self::assertNull($this->statusOf($results, 'Cookiebanner gevonden (stuurt'));
+    }
+
+    public function testAdminPanelLayoutsAreNotSiteLayouts(): void
+    {
+        $this->layoutWith('<x-content::head />', '<x-content::scripts />');
+        mkdir($this->views . '/admin', 0777, true);
+        mkdir($this->views . '/panel', 0777, true);
+        file_put_contents($this->views . '/admin/layout.blade.php', '<html><head></head><body>@yield("content")</body></html>');
+        file_put_contents($this->views . '/panel/shell.blade.php', '<html><head></head><body>@yield("content")</body></html>');
+        $this->site(null, ['content.doctor.ignore_views' => ['panel/*']]);
+
+        $results = $this->results();
+
+        foreach ($results as $result) {
+            self::assertStringNotContainsString('admin/layout', $result['label']);
+            self::assertStringNotContainsString('panel/shell', $result['label']);
+        }
     }
 
     public function testACspWithoutSiteCspMergeIsAWarningAndOneThroughItIsOk(): void
@@ -940,6 +1168,133 @@ final class DoctorCommandTest extends LaravelTestCase
         $this->app['config']->set('content.preview.enabled', true);
         $this->app['config']->set('content.token', 'fsc_pub_x');
         self::assertSame(Doctor::WARN, $this->statusOf($this->results(), 'Voorbeeld vanuit het portaal werkt niet'));
+    }
+
+    // --- Page builder canvas and layouts (SDK 0.31) ---------------------------------------------------------------------------------
+
+    public function testTheCanvasLinePassesOnACorrectSetup(): void
+    {
+        $this->completeSite();
+
+        $results = $this->results();
+
+        self::assertSame(Doctor::OK, $this->statusOf($results, 'Paginabouwer kan op de pagina bewerken'));
+        self::assertSame([], $this->failures($results));
+    }
+
+    public function testAMissingPreviewScriptRouteIsAFailureThatNamesTheRouteCache(): void
+    {
+        $this->completeSite();
+        // The route exists after boot; a site whose route cache predates the update does not have it. Rebuild the collection without it.
+        $routes = new \Illuminate\Routing\RouteCollection();
+
+        foreach ($this->app['router']->getRoutes() as $route) {
+            if ($route->getName() !== 'content.preview.script') {
+                $routes->add($route);
+            }
+        }
+
+        $routes->refreshNameLookups();
+        $this->app['router']->setRoutes($routes);
+
+        $results = $this->results();
+        $this->assertLine($results, Doctor::FAIL, 'Voorbeeldscript wordt niet geserveerd');
+        self::assertNull($this->statusOf($results, 'Paginabouwer kan op de pagina bewerken'));
+        $hint = array_values(array_filter($results, static fn (array $r): bool => str_contains($r['label'], 'Voorbeeldscript')))[0]['hint'];
+        self::assertStringContainsString('route:clear', (string) $hint);
+    }
+
+    public function testAnotherPreviewPathIsAWarning(): void
+    {
+        $this->completeSite();
+        $this->app['config']->set('content.preview.path', 'voorbeeld');
+
+        $this->assertLine($this->results(), Doctor::WARN, 'FSC_PREVIEW_PATH wijkt af');
+    }
+
+    public function testNoCanvasLineWhenThePreviewIsOffOnPurpose(): void
+    {
+        $this->completeSite();
+        $this->app['config']->set('content.preview.enabled', false);
+
+        $results = $this->results();
+        self::assertNull($this->statusOf($results, 'Paginabouwer kan op de pagina bewerken'));
+        self::assertNull($this->statusOf($results, 'Voorbeeldscript'));
+    }
+
+    public function testASiteViewForATypeWithLayoutsWithoutADeclarationIsAWarning(): void
+    {
+        $this->completeSite();
+        mkdir($this->views . '/blocks', 0777, true);
+        file_put_contents($this->views . '/blocks/cta.blade.php', '<section class="fsc-block">{{ $block["heading"] ?? "" }}</section>');
+        $this->app['config']->set('content.blocks.cta', 'blocks.cta');
+
+        $results = $this->results();
+        $this->assertLine($results, Doctor::WARN, 'Eigen view voor blok cta, maar content.block_layouts heeft geen regel voor cta');
+        $this->assertLine($results, Doctor::INFO, 'Eigen blokview zonder $edit-markeringen: cta');
+        self::assertSame([], $this->failures($results));
+    }
+
+    public function testADeclaredSiteViewPassesAndAnEmptyDeclarationConfirmsNoLayouts(): void
+    {
+        $this->completeSite();
+        mkdir($this->views . '/blocks', 0777, true);
+        file_put_contents($this->views . '/blocks/cta.blade.php', '<section class="fsc-block {{ $look }}"><h2{!! $edit("heading") !!}>{{ $block["heading"] ?? "" }}</h2></section>');
+        file_put_contents($this->views . '/blocks/hero.blade.php', '<section {!! $edit("heading") !!}></section>');
+        $this->app['config']->set('content.blocks.cta', 'blocks.cta');
+        $this->app['config']->set('content.blocks.hero', 'blocks.hero');
+        $this->app['config']->set('content.block_layouts', ['cta' => ['standard', 'split'], 'hero' => []]);
+
+        $results = $this->results();
+        $this->assertLine($results, Doctor::OK, 'Eigen blokviews (cta, hero): layouts zijn gedeclareerd');
+        self::assertSame([], $this->labels(array_values(array_filter($results, static fn (array $r): bool => str_contains($r['label'], 'blok'))), Doctor::WARN));
+        self::assertNull($this->statusOf($results, 'zonder $edit-markeringen'));
+    }
+
+    public function testADeclarationForAnUnknownTypeOrLayoutIsAWarning(): void
+    {
+        $this->completeSite();
+        $this->app['config']->set('content.block_layouts', ['carousel' => ['standard'], 'cta' => ['standard', 'diagonal']]);
+
+        $results = $this->results();
+        $this->assertLine($results, Doctor::WARN, 'content.block_layouts.carousel');
+        $this->assertLine($results, Doctor::WARN, 'content.block_layouts.cta: onbekende layout diagonal');
+    }
+
+    public function testASiteViewInThePageBlocksViewsPropCountsToo(): void
+    {
+        $this->completeSite();
+        mkdir($this->views . '/blocks', 0777, true);
+        file_put_contents($this->views . '/blocks/faq.blade.php', '<div>{{ $block["heading"] ?? "" }}</div>');
+        file_put_contents($this->views . '/page.blade.php', "<x-content::page-blocks :blocks=\"\$page['blocks']\" wrap=\"wrap\" :views=\"['faq' => 'blocks.faq']\" />");
+
+        $this->assertLine($this->results(), Doctor::WARN, 'Eigen view voor blok faq');
+    }
+
+    public function testAViewsPropFromAVariableInTheSameViewIsRead(): void
+    {
+        $this->completeSite();
+        mkdir($this->views . '/blocks', 0777, true);
+        file_put_contents($this->views . '/blocks/faq.blade.php', '<div>{{ $block["heading"] ?? "" }}</div>');
+        file_put_contents($this->views . '/page.blade.php', "@php(\$views = ['faq' => 'blocks.faq'])\n<x-content::page-blocks :blocks=\"\$page['blocks']\" wrap=\"wrap\" :views=\"\$views\" />");
+
+        $results = $this->results();
+        $this->assertLine($results, Doctor::WARN, 'Eigen view voor blok faq');
+        self::assertNull($this->statusOf($results, 'zijn niet te lezen'));
+        self::assertNull($this->statusOf($results, 'Blokken hebben geen eigen views'));
+    }
+
+    public function testAViewsPropFromAControllerVariableAsksForContentBlocks(): void
+    {
+        $this->completeSite();
+        file_put_contents($this->views . '/page.blade.php', '<x-content::page-blocks :blocks="$page[\'blocks\']" wrap="wrap" :views="$views" />');
+
+        $results = $this->results();
+        $this->assertLine($results, Doctor::WARN, 'Blokviews via de views-prop van <x-content::page-blocks> in ');
+        $line = array_values(array_filter($results, fn ($r) => str_contains($r['label'], 'zijn niet te lezen')))[0];
+        self::assertStringContainsString('($views)', $line['label']);
+        self::assertStringContainsString("'blocks'", $line['hint']);
+        self::assertSame([], $this->failures($results), 'a warning, never a failure');
     }
 
     public function testStrictFailsOnWarnings(): void

@@ -8,39 +8,44 @@ wins. Full API reference of the package: `README.md` next to this file.
 Contents:
 
 1. **Bouwvolgorde voor een nieuwe site**: the order in which to build a fresh site.
-2. **Altijd verplicht**: items every site has, whatever modules are on (each with what, where, how to verify).
-3. **Als de module X aanstaat**: what to add per Hub module.
-4. **Controleer je site**: `php artisan fsc:doctor`, curl checks and the mistakes that already broke live sites.
-5. Reference: install, environment, client basics and the detailed recipes per feature (from "What it is" on).
+2. **Altijd verplicht**: what every site still does itself (install, env, layout, design, legal texts, no test mail, CSP, hosting).
+3. **Ingebouwd: niets doen, niet breken**: what the package does by itself (pages, sitemap, robots, health, redirects, https, errors, banner, webhook) and how to override each.
+4. **Overschrijven**: the four levels, cheapest first.
+5. **Bestaande site omzetten**: bump first, then opt in per feature.
+6. **Handmatig (oude opzet)**: the hand-built snippets of sites from before 0.30. A new site never needs this section.
+7. **Als de module X aanstaat**: what to add per Hub module.
+8. **Controleer je site**: `php artisan fsc:doctor`, curl checks and the mistakes that already broke live sites.
+9. Reference: install, environment, client basics and the detailed recipes per feature (from "What it is" on).
 
 ## Bouwvolgorde voor een nieuwe site
 
-Build in this order; each step points at the item in "Altijd verplicht" (A1 to A18) or a module section. Do not skip an item because a module is
-off today: every component and route below is safe with its module off (renders nothing, 404s or does nothing, without exceptions), so switching a
-module on in the Hub later needs no code change.
+Since 0.30 a fresh site is: install, env, layout and design, the few pages that are the site's own design, modules, doctor. Routes, controllers, views, SEO
+head, sitemap, robots, redirects, health, error pages, cookie banner and the webhook come from the package, so there is nothing to forget. Build in this
+order; each step points at an item in "Altijd verplicht" (A1 to A16) or a module section.
 
 1. A fresh Laravel 13 app (PHP >= 8.2; FullStack Studio images use 8.5), Blade + Vite. No database unless the site really needs one.
-2. Install the package and run `php artisan fsc:agents` (A1). Set the environment (A2) in `.env` locally and in the runtime env of the host.
-3. `bootstrap/app.php`: trust the proxy and prepend the redirect middleware (A4, A7). `AppServiceProvider::boot()`: force https in production (A4).
-4. The layout `resources/views/layouts/app.blade.php` with the five components (A5) and the cookie banner partial (A10).
-5. `routes/web.php` in this order: sitemap and robots (A6), your own routes, the legal pages (A11), the catch-all for Hub pages LAST (A6).
-   `routes/api.php`: `/health` (A6) and `/consent` (A10).
-6. `PageController` with the error handling of A6, `resources/views/page.blade.php` with `<x-content::page-blocks wrap="<your container classes>">` (A18).
-7. Error pages `errors/404` and `errors/503` (A12).
-8. Webhook (A8) and forms (A9).
-9. Privacy statement with the required sentences (A11) and a footer link to it plus "Cookie-instellingen".
-10. Ask which modules are on (`php artisan fsc:doctor --online` lists them, or `$content->getProject()['modules']`) and build the section
-    "Als de module X aanstaat" for each.
-11. If the site has a Content-Security-Policy: merge the SDK sources (A13).
-    The portal preview (A17) needs nothing, as long as the banner hides itself under `html[data-fsc-preview]` (A10).
-12. Run `php artisan fsc:doctor` until it shows no `FOUT` line (and no `LET OP` about `wrap`), build the test page of A18, then the checks in "Controleer je site".
+2. `composer require fullstackstudio/content`, then `php artisan content:install` (A1; `--docker` adds the image files for the FSS platform). It writes the
+   layout, the theme variables block, the env keys, a sparse `config/content.php` and the pointer in this file's host `AGENTS.md`, and ends with `fsc:doctor`.
+3. The environment (A2) in `.env` locally and in the runtime env of the host: token, webhook secret, `APP_KEY`, `APP_URL` (https).
+4. The layout and the design: make the header and footer of `resources/views/layouts/app.blade.php` (keep `<x-content::head />`, `@yield('content')` and
+   `<x-content::scripts />`, A5), set the theme variables and the container class `content.auto.wrap` (Ontwerp).
+5. The pages that are the site's own design (home, landing pages, contact): a route, a view and `Content::seo([...])` for its meta, forms through
+   `<x-content::form>` (A9). Every other page, article, category, event and legal text is a Hub resource and needs **no code**: do not build a controller,
+   route or view for it.
+6. The legal texts in the Hub's legal module and the privacy sentences (A11), a footer link to the privacy statement and "Cookie-instellingen".
+7. Ask which modules are on (`php artisan fsc:doctor --online` lists them, or `$content->getProject()['modules']`) and build the section
+   "Als de module X aanstaat" for each.
+8. If the site has a Content-Security-Policy: merge the SDK sources (A13).
+9. Run `php artisan fsc:doctor` until it shows no `FOUT` and no `LET OP`, build the test page of A18, then the checks in "Controleer je site".
 
 Every snippet you need is in this file. FullStack Studio staff also have the working reference `examples/laravel` in the (private) Hub repository
-`fullstackstudio-org/fullstack-content`, branch `laravel`: it passes `fsc:doctor` and contains the code of A4 to A12.
+`fullstackstudio-org/fullstack-content`, branch `laravel`: a layout, a theme block, one designed page with its own meta and the member example, nothing
+else, and it passes `fsc:doctor` with 0 `FOUT`.
 
 ## Altijd verplicht
 
-Every site on this package has all of these. Format per item: **what**, then where (file and snippet), then how to verify.
+Every site on this package has all of these. Format per item: **what**, then where (file and snippet), then how to verify. What the package does by
+itself is not in this list: see "Ingebouwd".
 
 Automatic, nothing to do: the SDK adds `Link: <Hub origin>; rel=preconnect` and `X-FSC-SDK: <version>` to successful HTML pages (see A14).
 
@@ -49,17 +54,30 @@ Automatic, nothing to do: the SDK adds `Link: <Hub origin>; rel=preconnect` and 
 ```json
 // composer.json
 "repositories": [{ "type": "vcs", "url": "https://github.com/fullstackstudio-org/content-sdk-php" }],
-"require": { "fullstackstudio/content": "^0.22" }
+"require": { "fullstackstudio/content": "^0.32" }
 ```
 
 ```bash
-composer update fullstackstudio/content
-php artisan fsc:agents    # writes a pointer block into the site's AGENTS.md (and @AGENTS.md into an existing CLAUDE.md)
+composer require fullstackstudio/content
+php artisan content:install            # layout, theme variables, env keys, config/content.php, the AGENTS.md pointer; ends with fsc:doctor --skip-env
+php artisan content:install --docker   # also Dockerfile, docker/*, .dockerignore and .github/workflows/build01-image.yml (FSS platform)
 ```
 
-The repository is public (no token or SSH key). The service provider and the `Content` facade are auto-discovered. Publishing the config is **not**
-needed: every switch has an env var. Publish `config/content.php` (`php artisan vendor:publish --tag=content-config`) only for settings without one
-(`blocks`, `devmode.scripts`, `devmode.aliases`, `forms.labels`, middleware lists). Verify: `php artisan list fsc` shows `fsc:agents` and `fsc:doctor`.
+The repository is public (no token or SSH key). The service provider and the `Content` facade are auto-discovered. `content:install` is idempotent and never
+overwrites a file without `--force`; it prints one line per file (`gemaakt`, `bestaat al`, `aangevuld`, `vervangen`, `verwijderd`):
+
+| It writes | Rule |
+|---|---|
+| `resources/views/layouts/app.blade.php` | only when missing: `<x-content::head />`, `@yield('content')`, `<x-content::scripts />`, a header and footer in `.fsc-wrap` |
+| `resources/css/app.css` | appends a marked block with the `--fsc-*` theme variables (all commented, the defaults apply) when the marker is absent |
+| `.env.example` | appends the missing `FSC_*`, `SESSION_DRIVER=file`, `CACHE_STORE=file`, `QUEUE_CONNECTION=sync` and `LOG_CHANNEL=stderr` keys in a marked block |
+| `config/content.php` | only when missing: a sparse file with the `auto` block (layout, section, wrap, legal paths, handlers) |
+| `AGENTS.md` | the pointer block (`php artisan fsc:agents`, and `@AGENTS.md` into an existing `CLAUDE.md`) |
+| skeleton leftovers | removes `public/robots.txt`, the `welcome` route and view **only when byte-identical to the skeleton**; otherwise a warning |
+
+It never touches `.env`, `bootstrap/app.php` or `routes/web.php` beyond that welcome route. Publishing the config is **not** needed: every switch has an env var.
+Publish `config/content.php` (`php artisan vendor:publish --tag=content-config`) only for settings without one (`blocks`, `devmode.scripts`, `devmode.aliases`,
+`forms.labels`, middleware lists). Verify: `php artisan list fsc` shows `fsc:agents` and `fsc:doctor`; `php artisan list content` shows `content:install`.
 
 ### A2. Environment (runtime only, never in the repository)
 
@@ -67,17 +85,15 @@ needed: every switch has an env var. Publish `config/content.php` (`php artisan 
 |---|---|---|
 | `FSC_SERVER_TOKEN` | `fsc_srv_...` | Required. Server token of the Hub project. |
 | `FSC_API_URL` | `https://hub.fullstackstudio.nl` | The default; keep it, also on the FSS cluster (media URLs are built from it). `https://content.fullstackstudio.nl` is the old address of the same Hub and keeps working. |
-| `FSC_WEBHOOK_ENABLED` | `true` | Registers `POST /content/webhook` (A8). |
-| `FSC_WEBHOOK_SECRET` | `fsc_whsec_...` | Shown once when the webhook is created in the Hub. |
-| `FSC_FORMS_ENABLED` | `true` | Registers `POST /content/forms/{key}` (A9). |
+| `FSC_WEBHOOK_SECRET` | `fsc_whsec_...` | Shown once when the webhook is created in the Hub. Setting it registers `POST /content/webhook` by itself (A8); `FSC_WEBHOOK_ENABLED=false` switches the route off again. |
 | `APP_KEY` | `base64:...` | One per site: `php artisan key:generate --show`. |
 | `APP_ENV` / `APP_DEBUG` / `APP_URL` | `production` / `false` / `https://<live host>` | `APP_URL` must be https (A4). |
 | `SESSION_DRIVER` / `CACHE_STORE` / `QUEUE_CONNECTION` | `file` / `file` / `sync` | Never `SESSION_DRIVER=cookie` (A4). |
 | `LOG_CHANNEL` | `stderr` | Container logs. |
-| `FSC_IP_HEADER` | `cf-connecting-ip` | The default. Only a header your proxy overwrites; empty = Laravel's `$request->ip()`. |
+| `FSC_IP_HEADER` | `cf-connecting-ip` | The default. Only a header your proxy overwrites; empty = Laravel's `$request->ip()`. Read only when the request comes from a trusted proxy (`TrustProxies`; the `platform` feature trusts `*`); otherwise the real client IP is used. |
 
-Optional: `FSC_UPLOAD_MAX_MB` (forms with file fields, only read by the FSS Docker image), the `FSC_INTELLIGENCE_*` switches (module
-`intelligence`), `FSC_CACHE_STORE=redis` with several replicas. The full list is under "Environment" below.
+Optional: `FSC_UPLOAD_MAX_MB` (forms with file fields, only read by the FSS Docker image), the `FSC_AUTO_*` switches (see "Ingebouwd"), the
+`FSC_INTELLIGENCE_*` switches (module `intelligence`), `FSC_CACHE_STORE=redis` with several replicas. The full list is under "Environment" below.
 
 - Secrets (`FSC_SERVER_TOKEN`, `FSC_WEBHOOK_SECRET`, `APP_KEY`) live only in the runtime env: never in the repo, a committed `.env`, the Docker
   image, a build arg, a view, JavaScript or a response. `.env` is in `.gitignore`. At FullStack Studio they go into the secrets vault first.
@@ -87,9 +103,768 @@ Optional: `FSC_UPLOAD_MAX_MB` (forms with file fields, only read by the FSS Dock
 
 Verify: `php artisan fsc:doctor` (lines `FSC_SERVER_TOKEN`, `FSC_WEBHOOK_SECRET`, `APP_KEY`, `FSC_API_URL`); `git ls-files | grep -x .env` prints nothing.
 
+### A5. Layout: two components
+
+`resources/views/layouts/app.blade.php` (written by `content:install`); every public page extends it, and the default views of the package extend it too
+(`content.auto.layout`, the section `content.auto.section`, default `content`). Two components, both read what is being rendered from the request, so the
+layout passes nothing:
+
+```blade
+<!doctype html>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <x-content::head />
+    @vite(['resources/css/app.css'])
+</head>
+<body>
+    <header class="site-header">...</header>
+    <main>@yield('content')</main>
+    <footer class="site-footer">... <a href="/privacyverklaring">Privacyverklaring</a> <a href="#" data-fsc-consent-open>Cookie-instellingen</a></footer>
+    <x-content::scripts />
+</body>
+</html>
+```
+
+| Component | Prints, in this order (each part once per request) | With its module off |
+|---|---|---|
+| `<x-content::head />` in `<head>` | meta (title with the project template, description, canonical, robots `noindex` while the project's `robotsIndex` is off, Open Graph, Twitter); hreflang from the resource's published `translations` (events: from `availableLocales`; multilingual sites only); JSON-LD (`Article` for articles, `Event` for events); the site standards (`@layer fsc-rich;`, verification, favicon, apple-touch-icon, theme-color, LocalBusiness JSON-LD, the owner's consent-gated head code, dev panel tags with the devmode cookie); the browser error reporter | the resource's own fields; only the layer line |
+| `<x-content::scripts />` before `</body>` | the cookie banner (texts from the Hub, hidden in the portal preview); the owner's consent-gated body code and click events (`tel:`, `mailto:`, WhatsApp); analytics (Umami and/or the native tracker, with the HTTP status of the request, so a 404 is counted) | nothing |
+
+Per page, the head has switches for the parts a site prints itself: `:json-ld="false"` (or `Content::seo(['jsonLd' => false])`) prints no `Article`/`Event` JSON-LD; `Content::seo(['noindex' => 'noindex, follow'])` sets the robots value (`true` = `noindex, nofollow`); `Content::seo(['ogType' => 'product'])` sets `og:type`. Tags the layout printed before `<x-content::head />` (a handwritten `<title>`, `robots`, `og:*`, canonical) are not printed a second time. Every 4xx/5xx status is an error page: no canonical, noindex. Article JSON-LD carries `description`, `inLanguage` and a `publisher` (the project's site name and origin).
+
+
+- **What head prints for a page.** For a page, article or event of the package the head knows the resource. A designed page of the site asks for meta
+  itself, highest first: props on the component (`<x-content::head :meta="['title' => ..., 'description' => ..., 'image' => ..., 'noindex' => true]" path="/contact" />`,
+  or `:page` / `:article`), then `Content::seo([...])` in a controller or view (`FullStackStudio\Content\Laravel\Facades\Content`), then the resource's own
+  fields, then the project's SEO defaults. Without any of these the head prints only the site standards.
+- The canonical comes from `path`, else the resolved path, else `request()->getPathInfo()`; never from the request URL. Never use `request()->fullUrl()` or
+  `url()->full()` for canonical, `og:url` or share links: the query can hold `?fscn=` (newsletter click token) and utm values.
+- Both components take `nonce` (default `Vite::cspNonce()`) and put it on every `<script>`/`<style>` they print.
+- Both survive a Hub outage: the last good answer or nothing, one warning in the log and a short pause (15 s) before the next try. Neither throws.
+- Head holds what must be known before render (meta, links, structured data, the error reporter), scripts holds what must not block render.
+- A layout from before 0.30 with the five components (`meta`, `head`, `errors`, `body-end`, `analytics`) keeps working unchanged, and a half-migrated layout never
+  prints a title or a tracker twice. The five are described under "Handmatig (oude opzet)".
+
+Verify: `fsc:doctor` line `Layout ... heeft head en scripts`; `curl -s https://<site>/ | grep -c 'rel="canonical"'` is 1.
+
+### Ontwerp: thema-variabelen en `wrap`
+
+The site's design is its layout (header, footer, fonts, colours) plus about ten theme variables. The default block views and the default site views of the
+package are styled out of the box (one inline `<style>` with the CSP nonce, no CSS file to load, all rules in `:where()` so your own CSS always wins), and
+follow the variables. `content:install` writes the variable block into `resources/css/app.css`; uncomment and set what differs.
+
+- Set `content.auto.wrap` (env `FSC_AUTO_WRAP`) once to the class list of the site's content container (`'wrap'`, `'mx-auto max-w-5xl px-4'`, whatever the header
+  and footer use). Every default view and every block rendered by a default view sits in `<div class="{wrap}">`; without it they sit in `.fsc-wrap`
+  (`max-width: var(--fsc-content-width)`, 72rem, `padding-inline: var(--fsc-content-pad)`), which only fits by accident. `fsc:doctor` warns (`LET OP`) when
+  `wrap` is empty and the layout does not use `fsc-wrap`. In a template of your own: `<x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" wrap="wrap" />`.
+- Every list where an owner or visitor orders things (a gallery, a list of items, steps) is ordered by drag and drop, never by up/down buttons or number
+  fields. That is a design rule for every ordering UI the site builds.
+
+```css
+:root {
+    --fsc-font: inherit;                /* body font of the blocks */
+    --fsc-heading-font: "Fraunces", serif;
+    --fsc-text: #1f2937;
+    --fsc-muted: #6b7280;               /* captions, dates, meta lines */
+    --fsc-accent: #c2410c;              /* links in cards, event dates, focus rings */
+    --fsc-accent-contrast: #fff;
+    --fsc-surface: #fafaf9;             /* background of cards and boxes */
+    --fsc-border: #e7e5e4;
+    --fsc-radius: 0.75rem;
+    --fsc-gap: 1.25rem;
+    --fsc-content-width: 72rem;         /* only for the fallback container, not with wrap */
+    --fsc-content-pad: 1rem;
+    --fsc-button-bg: var(--fsc-accent);
+    --fsc-button-text: var(--fsc-accent-contrast);
+    --fsc-button-radius: 999px;
+    --fsc-embed-ratio: 16 / 9;          /* the video block */
+    --fsc-h2-size: 1.75rem;             /* block headings; --fsc-h3-size (1.3rem) for headings inside rich text */
+    --fsc-line-height: 1.6;             /* rich text inside columns, events and legal documents */
+    --fsc-form-width: 40rem;            /* the form block does not run across the whole content width */
+}
+```
+
+Layouts and tones (page builder v2): a block can carry `layout` and `tone`; the default views print `fsc-block--layout-<key>` and `fsc-block--tone-<key>`
+on the block root and style them. Four more variables: `--fsc-tone-soft-bg` (tinted panel, default 8% of the accent), `--fsc-tone-pad` (padding of a toned box),
+`--fsc-narrow-width` (42rem, richText `narrow`), `--fsc-small-width` (32rem, image `small`). A site view for a block type gets `$layout`, `$tone` and `$look`
+(class string for the root) but only a layout it declares in `content.block_layouts.<type>`; without the declaration the editor does not offer layouts for it.
+`examples/laravel` has a `/layouts-test` page (local only) with every type in every layout: check it at 390 and 1280 px. How a site view opts in: A19.
+
+Layering: the inline block CSS is unlayered. It beats rules a Tailwind site writes inside `@layer` (preflight, `@layer components`, utility classes on the
+site's own views) and loses to unlayered ones. So a site rule that must override a block rule goes in plain CSS (not in an `@layer`), or sets the variable.
+The site's `@theme` tokens are usable in the variables (`--fsc-accent: var(--color-plum-600)`). Set `--fsc-text` and `--fsc-muted` to colours that read
+on the background the blocks sit on (a light panel on a dark page is the usual trap: the inherited text colour can be light).
+
+Order of work: (1) variables, (2) your own rules on the `fsc-*` classes (`.fsc-block--cta`, `.fsc-eventcard`, ...; any plain rule beats the zero
+specificity base), (3) your own Blade view for a block type or a page type, only when the markup itself must differ (see "Overschrijven"). The full list
+of classes is in `resources/assets/content.css` of the package.
+
+
+### A9. Forms through the Hub
+
+The form route is on by default (`FSC_FORMS_ENABLED=false` switches it off); put `<x-content::form form-key="contact" />` where the form goes. The package route validates, submits server-side with
+the visitor IP, keeps the honeypot and Turnstile, sends the attribution (utm, click ids) and the consented browser id along, and redirects back with
+errors or the success message. **The site sends no mail and has no SMTP**: the Hub mails the owner and confirms to the visitor. Custom form UI:
+"Forms" in the recipes below.
+
+- 🚨 Never send a test submission that reaches the customer. Point the form's notify recipients in the Hub to an address of your own (FullStack
+  Studio: `info@fullstackstudio.nl`) and check that before a single test; a confirmation to the visitor goes to the address you type.
+- File fields need nothing extra (the component makes the form multipart); raise the upload limit of the image (`FSC_UPLOAD_MAX_MB`) when needed.
+
+Verify: `fsc:doctor` line `Formulierroute`; the form page shows the fields; submitting it empty shows Dutch field errors and no 502.
+
+
+### A11. Legal texts and the privacy statement
+
+Every site has a privacy statement (and, when it sells or books, terms, and a cookie statement when the project has one), linked from the footer and set as `policyUrl`
+of the banner. **These texts exist only as documents of the Hub's legal module** (`privacy_statement`, `terms`, `cookie_statement`, ...: created, versioned and put in
+force in the Hub). Never hard-code them: not in a view, not as a copy of the text in the repo, not in a config or markdown file, not as an invented page.
+
+The package serves them: `/privacyverklaring`, `/algemene-voorwaarden` and `/cookieverklaring` (`content.auto.legal_paths`, path => kind; rename or add a path there)
+show the version in force in the site layout, with `<x-content::article-body>`. A path without a document in force falls through to an ordinary Hub page with the same
+path (the way out for a site whose text still is a page). Link to the paths from the footer. A design of its own: publish `content-site-legal` ("Overschrijven"); a controller of your own: "Handmatig (oude opzet)". At checkout or
+registration record acceptance with `$content->legal->accept([...])` (module section `legal`).
+
+The statement must name what this package does on the site. Give the owner these sentences (Dutch sites; translate for others) for every
+feature that is on:
+
+| When | Sentence |
+|---|---|
+| Always (forms) | "Wat je via een formulier stuurt, slaan we op in ons websitebeheer (FullStack Hub) en sturen we per e-mail naar ons door. We bewaren daarbij ook via welke campagne of link je op de site kwam, zonder cookies." |
+| Module `analytics`, engine Umami | "We meten bezoeken met Umami, een privacyvriendelijke statistiekdienst zonder cookies; IP-adressen worden niet opgeslagen. Alleen als je cookies accepteert, analyseren we ook anoniem klikken en navigatie (heatmaps en sessie-opnames, waarbij alles wat je typt verborgen blijft)." |
+| Module `analytics`, engine native | "[Bedrijfsnaam] meet het gebruik van deze website met FullStack Hub Analytics, een dienst van FullStack Studio die zonder cookies werkt en niets op uw apparaat opslaat of uitleest. Zonder uw toestemming wordt per dag een tijdelijk kenmerk berekend uit uw IP-adres, uw browserkenmerken en een geheime dagwaarde die daarna wordt vernietigd; uw IP-adres wordt niet bewaard en alleen gebruikt om land, regio en plaats te bepalen. Een bezoek eindigt na 30 minuten zonder activiteit. Herkenning over meerdere dagen gebeurt alleen als u analytische cookies accepteert (cookie fsa_pid, 13 maanden); die toestemming kunt u altijd intrekken. Met die toestemming analyseren wij ook klikken (heatmaps) en bij formulieren welk veld u als laatste aanraakte, nooit wat u typt. Signaleert uw browser Global Privacy Control, dan bewaren wij nooit een kenmerk. Gegevens worden in de EU bewaard, als ruwe gegevens maximaal [13/25/37] maanden. FullStack Studio verwerkt deze gegevens als verwerker voor [Bedrijfsnaam]." (engine `both`: both sentences; replace `[13/25/37]` by the project's `retentionMonths`, see "Template notes" below) |
+| Module `analytics`, engine native, with forms | "Bij formulieren meten we of je het formulier start en verstuurt en hoe lang dat duurt, zonder wat je invult. Heb je toestemming gegeven voor statistieken, dan zien we ook bij welk veld je afhaakt (alleen de naam van het veld, nooit wat je typt)." |
+| Module `errors` | "Technische fouten op deze site melden we aan onze foutmonitoring, zonder persoonsgegevens." |
+| Intelligence recognition (members or chat) | "Log je in, dan herkennen we je bij latere bezoeken (cookie fsi_rec, 6 maanden) om relevante inhoud te tonen. Dat doen we alleen als je toestemming hebt gegeven voor statistieken." |
+| Personalisation or recommendations | "Heb je toestemming gegeven voor statistieken, dan kunnen de inhoud en producten die je ziet afhangen van de pagina's die je eerder bekeek." |
+| Newsletter click links | "Klik je op een link in onze nieuwsbrief, dan registreren we welke link in welke verzending is aangeklikt, om te zien welke onderwerpen aanslaan. Heb je op deze site toestemming gegeven voor statistieken, dan koppelen we je bezoek ook aan je inschrijving voor de nieuwsbrief, zodat we je relevantere inhoud kunnen tonen." |
+| Account data via the chat (own portal) | "Ben je ingelogd, dan kan de chat op jouw vraag gegevens uit je eigen account opzoeken (zoals facturen of tickets) om je vraag te beantwoorden. De chat bewaart die gegevens niet." |
+| `FSC_PID_COOKIE_DOMAIN` set | name the shared cookie `fsa_pid` and the sibling host that reads it |
+
+Template notes for the native engine (plan `analytics-complete.md` F2). What the sentence says is what the collector does, so do not soften or extend it:
+
+- **Without consent** (no cookie, nothing read from or stored on the device): visits are counted with a hash of IP + user agent + project + a salt that
+  changes every day (Europe/Amsterdam day) and is never stored after that day; a session ends after 30 minutes without activity; there is no recognition
+  across days. The IP address is never stored; it is only used for the hash, for the rough location (country, region, city) and for rate limiting, and then
+  discarded. A city only shows in totals from 2 visits. Bots are excluded. Global Privacy Control (`Sec-GPC`) is respected: such a visitor is always counted as
+  without consent, and the SDK never sets `fsa_pid`.
+- **With consent** (category `analytics`): the cookie `fsa_pid` (13 months) for returning visitors and paths across days, heatmaps and form field analysis
+  (only which field was touched last, never what was typed). With the module Intelligence, add the Intelligence sentences below.
+- **Retention**: replace `[13/25/37]` by `GET /api/v1/analytics` -> `analytics.retentionMonths` (13 when absent).
+- The portal page "Wat meten we" (Analytics, `/analytics/privacy`) shows the same text with a copy button for the customer.
+
+Verify: `curl -s https://<site>/privacyverklaring` answers 200 with the sentences above; the footer and the banner link to it.
+
+
+### A13. Content-Security-Policy (only when the site sends one)
+
+A site without a CSP needs nothing here. With one, use a nonce-based `script-src`/`style-src` and merge the SDK sources:
+
+```php
+// app/Http/Middleware/ContentSecurityPolicy.php, appended to the web group
+Vite::useCspNonce();                                      // before rendering: the components take this nonce
+$response = $next($request);
+$nonce = Vite::cspNonce();
+$csp = "default-src 'self'; script-src 'self' 'nonce-{$nonce}'; style-src 'self' 'nonce-{$nonce}'; "
+    . "img-src 'self' data: https://hub.fullstackstudio.nl https://content.fullstackstudio.nl; connect-src 'self'; worker-src 'self' blob: data:; "
+    . "form-action 'self'; frame-ancestors 'self'";
+$response->headers->set('Content-Security-Policy', Content::analyticsCspMerge(Content::siteCspMerge($csp)));
+```
+
+- `form-action` also applies to the redirect after a POST: `'self'` only works with A4 (https). A payment form redirects to the checkout of
+  the payment provider: add that host (look at one `payment.checkoutUrl`).
+- The chat widget (module `chatbot`) needs `https://hub.fullstackstudio.nl` and `https://content.fullstackstudio.nl` in `script-src` and `connect-src`.
+- First-party analytics, error reporting, the address field and the dev panel need nothing beyond `'self'`.
+- The portal preview (A17) needs nothing either: its script is same-origin (and carries the Vite nonce when one is set), and on the preview
+  response only the SDK replaces `frame-ancestors` with the portal origin. Keep `frame-ancestors 'self'` (or none) for every other page. Never
+  set `X-Frame-Options` or `frame-ancestors` in nginx or Apache: PHP cannot change those, and the preview can then not be framed.
+- Page builder blocks (0.28): the module blocks need nothing (their only inline script, the FAQ JSON-LD, carries the nonce). An isolated
+  `html` block ("HTML-code", the default) is an iframe on the site's own route `/_fsc/h/{pageId}/{block}`: the page needs only
+  `frame-src 'self'` (`siteCspMerge()` adds it when such a block is on the page, also over `frame-src 'none'`), never the hosts of the
+  customer's code. That frame document carries its OWN policy (permissive sources for that block only, `sandbox allow-scripts allow-popups
+  allow-forms allow-popups-to-escape-sandbox`, `frame-ancestors 'self'`), so keep your CSP middleware in the `web` group: a global one (or
+  nginx/Apache) would replace it on `/_fsc/h`. An inline block (`isolate: false`, staff only) runs in the page: its hosts are added by
+  `siteCspMerge()` for that page, and its scripts get the page nonce. In the portal preview isolated blocks are `srcdoc` frames that inherit
+  the preview response's policy (with its nonce); nothing to configure. `fsc:doctor` warns for a CSP outside PHP, without `siteCspMerge()`,
+  or in the global middleware.
+
+`siteCspMerge()` takes an array (returns an array) or a CSP string (returns a string). A missing directive starts from `default-src`; without
+`default-src` it stays out (adding it would forbid the rest). An existing `script-src-elem`/`style-src-elem` gets the sources too. Hosts that a script
+loads later by itself are not in the snippet: add those by hand. For Google Analytics 4 / Google Tag Manager that is `connect-src` (and `img-src`):
+`https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com`.
+
+Verify: the browser console shows no CSP errors on a page, after accepting cookies and after submitting a form.
+
+
+### A16. Hosting checklist (FSS platform)
+
+One container with nginx + PHP-FPM on port 3000, `HEALTHCHECK` on `/api/health`, `config:cache route:cache view:cache` at start, no secrets or `.env`
+in the image: `php artisan content:install --docker` writes `Dockerfile`, `docker/*`, `.dockerignore` and `.github/workflows/build01-image.yml` (copies of `examples/laravel`).
+Details: "Deploying on the FSS platform" in `README.md`.
+
+## Ingebouwd: niets doen, niet breken
+
+From 0.30 the package does the items below itself, as soon as it is installed (`FSC_AUTO=true`, the default). Do not build them, do not copy them from an
+older site and do not wrap them. A route or view of the site itself always wins over the package's (see "Overschrijven"), and that is the one way to replace
+a piece. The labels A3 to A18 of the old checklist are kept, so references in older notes and in `fsc:doctor` hints stay valid.
+
+`php artisan fsc:doctor` has a section "Automatisch" with one line per feature: `OK ... automatisch (SDK)`, `INFO ... eigen route wint: <uri> → <action>` or
+`INFO ... uit (FSC_AUTO_...)`. A feature that is neither automatic nor built by hand is a `FOUT`.
+
+| Feature | What the package does | Switch (env) | Replace it with |
+|---|---|---|---|
+| Pages, articles, categories, legal texts, events | one fallback route `GET {path}` in the `web` group resolves any path at request time (table in A6) | `FSC_AUTO_PAGES`, `FSC_AUTO_ARTICLES`, `FSC_AUTO_LEGAL`; events only with `content.links.event` | an own route; a published view; a handler class |
+| `sitemap.xml` | the Hub entries plus the site's own parameterless GET pages | `FSC_AUTO_SITEMAP` | `Route::get('/sitemap.xml', ...)`; `->noSitemap()`; `content.auto.sitemap.exclude` |
+| `robots.txt` | from the project's SEO settings | `FSC_AUTO_ROBOTS` | `Route::get('/robots.txt', ...)`; `content.auto.robots.extra` |
+| `api/health` | `{"ok":true}`, no session, no cache, no Hub call | `FSC_AUTO_HEALTH` | `Route::get('/api/health', ...)` |
+| Redirects from the Hub | `RedirectMiddleware` first in the `web` group | `FSC_AUTO_REDIRECTS` | the middleware in your own `web` group order |
+| Proxy and https | `trustProxies('*')` and `URL::forceScheme('https')` in production | `FSC_AUTO_PLATFORM` | your own `trustProxies` / `forceScheme` (the app's setting wins) |
+| Error handling and pages | `ContentException` to 404 or 503; default `errors/404` and `errors/503` | `FSC_AUTO_ERRORS` | `resources/views/errors/404.blade.php` or `503.blade.php` |
+| Cookie banner | the banner inside `<x-content::scripts />` and its record route `POST /_fsc/c` | `FSC_AUTO_CONSENT` | a published banner view; your own banner on the contract |
+| Webhook | `POST /content/webhook` as soon as `FSC_WEBHOOK_SECRET` is set | `FSC_WEBHOOK_ENABLED=false`, `FSC_WEBHOOK_PATH` | `Content::routes()` in a routes file |
+| Form route | `POST /content/forms/{key}` for `<x-content::form>` | `FSC_FORMS_ENABLED=false` | `Content::formRoutes()` |
+| Visitor pages | the Hub's booking, event, newsletter, ticket and download pages on the site's own domain (`/a/...`, `/e/...`, `/n/...`, `/t/...`, `/r/...`) | `FSC_AUTO_VISITOR_PAGES` | nothing: reserved paths (see A14) |
+| Trailing slash (off by default) | 301 to the slashed path, and every generated URL ends in `/` | `FSC_AUTO_TRAILING_SLASH` | `content.auto.trailing_slash_skip` |
+| Everything above | | `FSC_AUTO=false` | |
+
 ### A3. Error handling for every Hub call
 
-A 404 from the Hub is a 404 on the site; anything else is `report($e)` and a 503, never a stack trace and never a silently empty page. A server
+A 404 from the Hub is a 404 on the site; anything else is reported once and answers 503 (`Retry-After: 300`, `Cache-Control: no-store`), never a stack trace
+and never a silently empty page. A server token reads drafts, so the package serves `status: published` only.
+
+- The package controllers call the Hub through one helper that does exactly this. A `ContentException` that escapes site code (a view, a controller of your
+  own) is rendered the same way instead of a 500; a Hub 404 is not reported. With `APP_DEBUG=true` a Hub failure keeps Laravel's debug page.
+- JSON and `api/*` requests keep Laravel's own rendering, except an escaped Hub failure: a JSON 503 `{"error":"unavailable"}` (or 404 `{"error":"not_found"}`).
+  Render callbacks the site registered in `withExceptions` run first.
+- In a controller of your own, call the Hub as in "Error handling" under Recipes (the same `try`/`catch`), or just let the exception escape.
+
+Verify: with a wrong `FSC_API_URL` locally a Hub page answers 503 (not 500); an unknown path answers 404.
+
+### A4. https, proxy and sessions
+
+Behind Cloudflare and the ingress every request arrives as plain http. Without these, `redirect('/bedankt')` became `http://...`, the CSP `form-action 'self'`
+blocked it and forms hung on "versturen"; and a cookie session gave 502 "upstream sent too big header" on every form error.
+
+- **Automatic** (`FSC_AUTO_PLATFORM`): trusted proxies `*` (only when the app configured none: in `bootstrap/app.php`, a provider or `config/trustedproxy.php`)
+  and `URL::forceScheme('https')` in production (only when the app did not force a scheme itself).
+- **Yours** (not code): `SESSION_DRIVER=file` and an https `APP_URL` in the env (A2), and the nginx buffers in front of PHP-FPM (`fastcgi_buffer_size 32k;
+  fastcgi_buffers 16 16k;` in the PHP `location`, `large_client_header_buffers 4 16k;` in the `server` block): `content:install --docker` writes them.
+
+Verify: `fsc:doctor` lines `Platform automatisch (SDK)`, `SESSION_DRIVER`, `APP_URL`; `curl -sI -X POST https://<site>/content/forms/x` never shows `Location: http://`.
+
+### A6. Routes: sitemap, robots, health, pages
+
+The package registers `sitemap.xml`, `robots.txt` and the content route after the site's routes have loaded, so a route of the site with the same method and URI is never replaced, and a catch-all of
+the site wins by order. **`api/health` and the legal paths are the exception**: they are registered earlier (in the provider's `boot()`, before any route file), so a root catch-all
+(`Route::get('/{path}', ...)` in `routes/web.php`) does not swallow them. A route of the site with the same method and URI, registered later, still replaces them (an explicit choice
+of the site). Locale prefixed legal paths (`/en/privacyverklaring`) are served by the fallback route, so a site catch-all still shadows those. The content route is a fallback route: it matches after every normal route, also routes other packages add later. Nothing is
+registered at runtime when routes are cached (`route:cache` at start holds them), and every action is a controller class.
+
+**One fallback route serves all Hub content.** `GET {path}` (name `content.auto.page`, `web` group) asks the resolver which resource the path is, at request time,
+from Hub settings that are already cached:
+
+| Step | Rule | Hub call |
+|---|---|---|
+| 0 | Rejected without a Hub call: longer than 200 characters, the last segment contains a dot, or not `^[A-Za-z0-9][A-Za-z0-9/_-]*$` (the root `/` is allowed) | none |
+| 1 | First segment is an enabled non-default project language: strip it and set the locale | `getProject()` (cached) |
+| 2 | Path is in `content.auto.legal_paths` (default `privacyverklaring`, `algemene-voorwaarden`, `cookieverklaring`): the legal document of that kind; on a 404 continue with step 5 | `legal->get()` |
+| 3 | Path matches `content.links.event` (only when set, for example `/evenementen/{slug}`): the event | `events->get()` (cached) |
+| 4 | Path matches the SEO `articlePathTemplate`: the article. Path equals the template's parent (`/blog`): a Hub page first (step 5), then the article list. `{parent}/categorie/{slug}`: the category list | `getArticle()` / `listArticles()` |
+| 5 | A page by path (`/` is the home page) | `getPage()` |
+| 6 | Only when a template is root level (`/{slug}`): after a page 404, try the article, then the event | at most 2 more |
+
+A template match is decisive: `/blog/x` asks only for the article, never for a page. Only published resources are served; anything unresolved is a 404, a Hub
+failure a 503. A feature that is switched off answers 404 for its types. With `pages` off the route stays registered and answers 404 after the `web` group
+ran, so Hub redirects keep working.
+
+The views `content::site.{page, article, articles, category, event, legal}` extend the layout of A5, fill the section, and use the variable names sites use
+(`$page`, `$article`, `$articles`, `$category`, `$event`, `$document`, `$path`). Page blocks render through `<x-content::page-blocks>` with `wrap`.
+
+- **URLs**: there are no route names per type. `Content::urls()` builds every content URL (`->page($page)`, `->article($article)`, `->event($event)`, `->legal($kind)`,
+  `->path($path, $locale)`) with the Hub's template, the language prefix and the trailing-slash setting; sitemap, canonical, hreflang and the default views use it too.
+- **Sitemap** (`GET /sitemap.xml`, `public, max-age=900`): the Hub's sitemap entries (pages and articles) and the site's **own static pages**: every GET route without
+  parameters in the `web` group, minus the package's own routes, redirects, routes behind `auth`/`can`/`verified`/`guest`/`signed` (also custom auth classes), routes with `Route::domain()`, thank-you pages (`sitemap.thank_you`, default `bedankt`, `thank-you`), `api/*`, file extensions, `content.auto.sitemap.exclude`
+  patterns and routes marked `->noSitemap()`. Mark thank-you and account pages `Route::get(...)->noSitemap()`. It is empty (with an XML comment) while the project's
+  `robotsIndex` is off (a test site); during a Hub failure it answers 503 with `Retry-After`. The origin is `canonicalOrigin` of the SEO settings: it must be the live https origin.
+- **robots.txt** (`public, max-age=900`): `Disallow: /` while `robotsIndex` is off, else Allow plus the `Sitemap:` line; extra lines through `content.auto.robots.extra`
+  (for example `Disallow: /account`). Delete a static `public/robots.txt`: the web server serves a file before Laravel sees the route (`content:install` removes the skeleton one).
+- **`GET /api/health`**: `{"ok":true}`, `no-store`, no session, no cache, no Hub call (the container `HEALTHCHECK`). A site that is up must stay up when the Hub is down.
+  It answers on every host, also with `content.auto.hosts` set (a Kubernetes probe sends the pod IP as Host).
+- **Hub down** (`content.hub`): every read the SDK does while rendering (content route and resolver, head and meta, robots.txt, site standards, redirect lookup,
+  visitor pages) shares one cooldown: after a timeout or connection error none of them asks the Hub for `cooldown_seconds` (15), so a hanging Hub costs one timeout per
+  window, not one per request. The resolver and meta reads use `timeout_ms` (2500). A 4xx/5xx answer does not start it. A path that is nothing in the Hub is remembered
+  `not_found_ttl` (30) seconds; a page, article, event or legal webhook clears that at once. The site's own client calls keep `content.timeout_ms`.
+- **Middleware of the content route** (`content.auto.middleware`): `['web']` by default. `'stateless'` = cookie free Hub pages (no session, cookies or CSRF; `$errors` is
+  an empty bag; `@csrf` and Hub forms start the session on demand and the post passes the CSRF check). `csrf_token()` or `session()` in the layout read an unstarted
+  session there: `fsc:doctor` warns. Component layouts (`{{ $slot }}`) work with every default view, as do classic ones (`@yield`).
+- The home page is the Hub page with path `/`. A site with a designed home page of its own registers `Route::get('/', ...)` and it wins.
+- **Trailing slash** (`FSC_AUTO_TRAILING_SLASH=true`, for rebuilt WordPress sites): canonical, sitemap, hreflang and `Content::urls()` end in `/`, and a GET page path without one gets
+  a 301 that keeps the query string. `/`, files, `api`, `_fsc`, `content`, `build`, `storage` and `content.auto.trailing_slash_skip` are left alone.
+- Keep every URL 1:1 with the Hub (and with the old site when rebuilding one); redirects for what disappears go in the Hub (A7), not in code.
+
+Verify: `curl -s https://<site>/sitemap.xml | head -3` (XML), `curl -s https://<site>/robots.txt` (has `Sitemap:`), `curl -s https://<site>/api/health` gives `{"ok":true}`,
+`curl -s -o /dev/null -w '%{http_code}' https://<site>/bestaat-niet` gives 404; `fsc:doctor` lines `Sitemap`, `Robots`, `Healthcheck`, `Pagina's uit de Hub automatisch (SDK)`.
+
+### A7. Redirects from the Hub
+
+`RedirectMiddleware` is put first in the `web` group (only when the group does not hold it yet; `FSC_AUTO_REDIRECTS`). It looks up GET/HEAD paths (skips `/api`,
+`/build`, `/storage` and files with an extension), caches every answer (also "no redirect"), keeps the query string (utm, click ids) and pauses 15 s when the Hub is down.
+Your own redirects (route redirects, `www` to apex) must keep the query string too (`$request->getQueryString()`; nginx `return 301 https://example.nl$request_uri;`).
+Verify: `fsc:doctor` line `Redirects uit de Hub automatisch (SDK)`; a redirect made in the Hub answers `curl -sI https://<site>/oud?utm_source=x` with
+`Location: .../nieuw?utm_source=x`.
+
+### A8. Webhook (cache invalidation)
+
+Reads are cached under tags (default TTL 3600 s); the webhook clears them at once. The route `POST /content/webhook` (name `content.webhook`, `api` group, no CSRF) registers
+itself as soon as `FSC_WEBHOOK_SECRET` is set; `FSC_WEBHOOK_ENABLED=false` switches it off even then, `FSC_WEBHOOK_PATH` moves it. What is left to do is in the Hub: create a webhook to
+`https://<site>/content/webhook` with `events: ["*"]` (or at least include `site.updated`) and put its secret in the runtime env. Do not build your own cache layer or webhook handler;
+listen to `FullStackStudio\Content\Laravel\Events\ContentWebhookReceived` for extra work. With several replicas use a shared cache store (`FSC_CACHE_STORE=redis`).
+Verify: `fsc:doctor` lines `Webhookroute` and `FSC_WEBHOOK_SECRET` (before the secret exists the route line is an `INFO`, and without `--skip-env` the missing secret is the `FOUT`);
+the signature test under "Controleer je site" answers 200; an unsigned POST 401.
+
+### A10. Cookie banner
+
+`<x-content::scripts />` prints a default banner (partial `content::partials.banner`; switch `FSC_AUTO_CONSENT`). Without a stored choice nothing that needs consent runs (the owner's own
+`analytics`/`marketing`/`preferences` code, heatmaps, session replay, the consented browser id), so the banner is part of every site.
+
+- Texts, labels, `policyUrl` and the offered categories come from the Hub (module `privacy`, `$content->getConsentConfig()`); set `policyUrl` there to the privacy statement path. Without banner text
+  (module off, Hub down) nothing renders and nothing consent-gated runs. Bump `version` in the Hub when texts or categories change: visitors are asked again.
+- Behaviour: script `GET /_fsc/c/consent.js` (cacheable, nonce on the tag), no cookie (the choice lives in `localStorage['fsc-consent']`, the event `fsc:consent` activates the page at once), proof
+  through `POST /_fsc/c` (no session, no CSRF, 20 requests a minute per visitor IP, always 204 for valid input). Never shown in the portal preview. Any link with `data-fsc-consent-open` (the
+  footer's "Cookie-instellingen") opens it again. Do not name heatmaps or replay in the banner: the privacy statement does (A11).
+- Own look: the styles are inline in `:where()` with `--fsc-*` variables (`--fsc-consent-bg`, `--fsc-consent-text`), so theme variables and plain CSS rules are enough. Own markup:
+  `php artisan vendor:publish --tag=content-consent`, edit `resources/views/vendor/content/partials/banner.blade.php`.
+- Own banner entirely: `FSC_AUTO_CONSENT=false` and build it on the contract in "Handmatig (oude opzet)" and "Cookiebanner: the consent contract". `fsc:doctor` warns (`LET OP`) about two banners.
+
+Verify: `fsc:doctor` line `Cookiebanner automatisch (SDK, via <x-content::scripts />)`; in a private window the banner shows; after "Alleen noodzakelijk" no `recorder.js` request and no
+consent-gated `<script>` runs; after "Alles accepteren" they do; `localStorage['fsc-consent']` holds the choice.
+
+### A12. Error pages
+
+- Every HTML 404 and 503 renders `resources/views/errors/{status}.blade.php` when the site has it (or `errors/4xx`, `errors/5xx`), else the package's `content::errors.{status}`. The 404 view extends
+  your layout (A5) and is counted by the tracker (`not_found` event with the scrubbed `path` and the `referrer_host`, no consent needed, so the Hub can list broken links); it is `noindex`. The 503 view
+  is **standalone** (plain HTML, `noindex`, no layout, no components): a 503 usually means the Hub is unreachable, and a layout would call it again and wait for its timeouts.
+- Own design: `php artisan vendor:publish --tag=content-errors-404` (or `content-errors-503`) and edit `resources/views/errors/404.blade.php`. An own 404 extends the layout and keeps the
+  status for the tracker: `@extends('layouts.app', ['fscStatus' => 404])`, or `data-fsa-404` on `<html>`/`<body>`. Keep the real HTTP status (`abort(404)`), never render the error view with a 200. An own 503 stays standalone.
+- `APP_DEBUG=false` in production: no stack traces.
+
+Verify: `fsc:doctor` line `Foutpagina's (404 en 503) automatisch (SDK)` (an own `errors/404` without the tracker marker is a `LET OP`); `curl -s -o /dev/null -w '%{http_code}' https://<site>/bestaat-niet` is 404 and shows your layout.
+
+
+### A14. Built in: nothing to do, do not break it
+
+The provider registers these itself; do not copy, wrap or block them:
+
+| What | Where | Note |
+|---|---|---|
+| Analytics proxy and native collector | `/_fsc/a/*` | no session, no CSRF; do not put auth or a CDN cache on `/_fsc/a/api/*` and `/_fsc/a/e` |
+| Error reporter and tunnel | `/_fsc/e/reporter.js`, `POST /_fsc/e/envelope` | also reports backend exceptions through Laravel's handler; do not add `sentry/sentry-laravel` |
+| Address autocomplete | `/_fsc/address/*` | for `<x-content::address-field>` |
+| Dev panel | `?fsc_devmode=1`, `/_fsc/d/*` | off for everybody; a CDN that caches HTML must bypass it for the cookie `fsc_devmode=1` |
+| Response headers | global middleware `ContentResponseHeaders` | `Link: <Hub origin>; rel=preconnect` and `X-FSC-SDK` on successful HTML pages; nothing to do, an existing `Link` header is kept |
+| Newsletter click links | global middleware `NewsletterClickLink` | never read, strip or store `?fscn=` yourself |
+| Cookie encryption exceptions | `fsi_rec`, `fsi_sess` | the provider calls `EncryptCookies::except()`; a cookie of your own that JavaScript writes and PHP reads needs `$middleware->encryptCookies(except: [...])` too |
+| Intelligence routes | `/_fsc/i/*` | only while `FSC_INTELLIGENCE_ENABLED=true` |
+| Portal preview | global middleware `PreviewRequest`, `POST /_fsc/p`, `/_fsc/p/preview.js` | no session, no CSRF, never cache or block `/_fsc/p` (A17) |
+
+
+#### Visitor pages on the site's own domain (0.30, `content.auto.visitor_pages`)
+
+The Hub has pages for visitors that open from a link in a mail or SMS: booking and cancel links, the calendar feed, event signup and tickets,
+newsletter confirm, unsubscribe and manage links, support tickets and returns, and the download links for invoices, privacy exports and
+orders. With this SDK those links are on **the site's own domain** (`https://<site>/a/l/<token>`), not on the Hub's. The SDK answers them
+itself and forwards each request to the Hub with the server token; **no site code is needed**, and none should be written.
+
+| Group | Paths on the site (same as on the Hub) |
+|---|---|
+| Appointments | `/a/b/{slug}`, `/a/b/{slug}/{serviceId}`, `/a/l/{token}`, `/a/c/{token}` (also `/afspraak`, `/afspraak.ics`, `/verzetten`), `/a/f/{token}`, `/a/ontvangen` |
+| Events | `/e/i/{projectSlug}`, `/e/i/{projectSlug}/{eventSlug}`, `/e/t/{token?}` |
+| Newsletter and members | `/n/c/{token}`, `/n/u/{token}`, `/n/l/{token}`, `/n/m/{token}` |
+| Tickets and returns | `/t/{token?}`, `/t/{token}/reply`, `/t/{token}/attachments/{id}`, `/r/{token?}` |
+| File links | `/api/invoices/download/{signed}`, `/api/privacy/exports/{token}`, `/api/v1/downloads/{token}` |
+
+- **Reserved paths.** `a/`, `e/`, `n/`, `t/`, `r/` (the paths above) and `/_fsc/x/verify` belong to the SDK. The routes are registered in
+  `boot()`, before the site's own routes, so a catch-all of the site does not shadow them; but a site route or a Hub page on one of these
+  paths is never reached (or, with an identical URI, replaces the proxy route and breaks the link). `fsc:doctor` reports both as `FOUT`,
+  and sends one sample path per group through the app to see that no middleware of the site redirects or blocks it (the Hub connection is
+  replaced by a stand-in for that check; nothing leaves the process).
+- **Not styled by the site.** The visitor sees the Hub's page (its own inline styling), without the site's layout, header, cookie banner or
+  analytics: the URL holds a capability token and the page loads nothing from third parties except the Turnstile script. The address bar, the
+  links and the mail are the site's. Do not try to wrap these pages in the site's layout.
+- **No session, cookie or CSRF of the site** on these routes (no middleware group), and a `Set-Cookie` of the Hub never reaches the browser.
+  The visitor's IP (`FSC_IP_HEADER`, default `cf-connecting-ip`), the `Origin` and the browser string travel along, so keep the IP header
+  right behind Cloudflare. A body over 1 MB (not a file upload) is refused with 413, an answer over 2 MB with 502; files (invoice PDF, ticket
+  attachment, download) are not streamed through the pod: the Hub answers with a short-lived redirect to its own file URL. Each proxied
+  request holds one of the pod's PHP workers for at most 8 s (`content.auto.visitor_pages.timeout`) and a visitor IP is limited to 120 per
+  minute (`per_minute`). After a Hub timeout or connection error the proxy answers the 503 page at once for `content.hub.cooldown_seconds` (shared cooldown, below).
+- **CSP.** The page comes with its own `Content-Security-Policy` (and `Referrer-Policy`, `X-Robots-Tag`), which the SDK applies after the
+  whole middleware stack, so a global header middleware cannot replace it and a site `Content-Security-Policy-Report-Only` is removed. Keep
+  the site's CSP middleware in the `web` group (A13) and never set a CSP in nginx or Apache for these paths: a second header would be applied
+  on top of the Hub's and block the page.
+- **When the Hub links to the site.** Only after it verified the site. The Hub calls `GET https://<canonicalOrigin>/_fsc/x/verify?n=<nonce>`
+  and the SDK answers by calling the Hub with its server token and that nonce (always 204, whatever the Hub said; 10 per minute per IP). That
+  proves the public address reaches a proxying SDK of this project, Cloudflare and route shadowing included. The Hub checks after a change
+  of `canonicalOrigin`, every day, and on "Controleer site" in the portal; three failed daily checks in a row put the links back on the Hub.
+  Until then (a test address, a canonical origin that is not live yet, an old SDK) mails and feeds keep Hub links, so nothing breaks.
+  `fsc:doctor --online` prints `geverifieerd sinds ...` or `INFO nog niet geverifieerd door de Hub` with the reason, and a `LET OP` when
+  `FSC_UPLOAD_MAX_MB` is below the 10 MB per file that a ticket reply allows (module `tickets`).
+- **Switching off.** `FSC_AUTO_VISITOR_PAGES=false` removes the visitor routes; `/_fsc/x/verify` then answers 404, which makes the Hub
+  unverify the site at the next "Controleer site" (else after three daily checks). Links that were already mailed with the site's domain
+  need these routes: keep them on while such mails are in circulation, and when the domain changes, redirect the old domain to the new one
+  with the path kept.
+
+### A15. Staff and office traffic
+
+Office IPs and staff browsers must not build Intelligence profiles. With module `intelligence` on: `FSC_INTELLIGENCE_EXCLUDE_IPS=<IPs/CIDRs, comma-separated>`;
+the staff marker cookie `fsi_staff` (set by the FSS admin at staff login on `.fullstackstudio.nl`) is honoured automatically. Their visits still count in
+analytics, marked `fsi_ex`. Nothing to do while Intelligence is off.
+
+Your own visits: open any page of the site once with `?fsa_exclude=1` (the Hub portal has the link, "Eigen bezoeken uitsluiten"). The native tracker then
+stores `localStorage['fsa-exclude'] = '1'` (never a cookie) and that browser sends nothing at all: no pageview, no event, no browser id; the first-party
+Umami tracker and `fsc.js` stand down too. The parameter leaves the address bar at once. `?fsa_exclude=0` clears it. The flag is per browser and per site
+(origin); it needs no consent and no setup on the site, only the tracker.
+
+
+### A17. Voorbeeld vanuit het portaal (nothing to configure)
+
+The page editor in the portal shows a live preview of the page being edited, rendered by this site: its own route, controller, layout, CSS and
+view overrides, so the preview is exactly what the live URL will show. It is on by default with a server token; there is nothing to install or
+register. How it works:
+
+1. The portal posts a short-lived token (`fscpv_...`) to `POST /_fsc/p` in an iframe (never in a URL).
+2. The global middleware `PreviewRequest` checks the token's shape, limits it to 60 requests a minute per token (and refused tokens per IP), and asks the Hub for the
+   unpublished page (`ContentClient::getPagePreview()`, never cached). Any refusal is a bare 404; a `GET /_fsc/p` is always 404.
+3. The request is rewritten to an anonymous `GET <path>` of that page (no cookies, an in-memory session, every cache store pointed at a fresh
+   in-memory store, known full-page cache switches off), and passed on to your routes. When your route answers with a redirect to a path on the
+   same host (home page on `/`, a trailing slash, a locale prefix), that path is rendered inside the preview too (at most two hops). `getPage()` returns the preview page for that path; every other Hub call is the usual one.
+4. The response gets `/_fsc/p/preview.js` right after `<head>`, `data-fsc-preview` on `<html>`, `Cache-Control: private, no-store`,
+   `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`, no `Set-Cookie`/`ETag`/`Last-Modified`/`X-Frame-Options`, and a CSP whose
+   `frame-ancestors` is exactly the portal origin. On a refresh the script swaps the blocks without a reload.
+
+In a preview `<x-content::page-blocks>` marks each block (`data-fsc-block`, `display: contents`), `<x-content::analytics>` prints nothing and
+`<x-content::form>` is disabled. What the site must do:
+
+- The default banner hides itself in the preview. A banner of your own must hide under `html[data-fsc-preview]` (A10).
+- Never set `X-Frame-Options` or `frame-ancestors` outside PHP (A13); `fsc:doctor` warns about `docker/`, `nginx.conf` and `public/.htaccess`.
+- Pages served by the package already go through `getPage()` (A6); a route of your own that shows a Hub page must call it too. If your routes put a page somewhere else than the Hub path (`/<slug>`)
+  and do not redirect there, set `content.preview.page_path`: a template (`/{locale}/{slug}`, `{path}`) or the class name of an invokable
+  `fn (array $page, string $hubPath): ?string` (not a closure: `config:cache`).
+- A full-page cache that writes outside Laravel's cache (files in `public/`, a CDN rule) can still store a preview under the live URL: skip
+  `/_fsc/p` there. `fsc:doctor` warns about known page-cache packages (`spatie/laravel-responsecache`, `silber/page-cache`, ...).
+- Third-party scripts written straight into a layout (a chat widget, a tag manager, a pixel) still run in the preview: they count the
+  editor as a visitor and can read the HTML source, which holds the preview token until `preview.js` removes it. Wrap them:
+  `@unless (\FullStackStudio\Content\Laravel\Facades\Content::isPreview()) ... @endunless` (or check `html[data-fsc-preview]` in JS).
+  The owner's own code from the Hub (`<x-content::head>`/`<x-content::body-end>`) is consent-gated and the analytics component is off already.
+- Do not put a CDN cache, auth or CSRF on `/_fsc/p`.
+
+Kill switch: `FSC_PREVIEW_ENABLED=false` (the portal then offers "Open in nieuw venster" or says the site must be updated). Path:
+`FSC_PREVIEW_PATH` (default `_fsc/p`; the portal assumes the default).
+
+
+### A18. Page blocks: content width, default styling, test page
+
+`<x-content::page-blocks>` renders every block type of the Hub page builder; the default page view of the package uses it with `content.auto.wrap`. The default
+views of the SDK are styled out of the box: the component prints one inline `<style>` (with the CSP nonce) the first time a page renders a block with a default view.
+No publish step, no CSS file to load. Its rules are all in `:where()` (zero specificity), so your own CSS always wins. The theme variables are under "Ontwerp".
+
+- The container class is `content.auto.wrap` (Ontwerp). A template of your own that renders blocks passes it as `wrap="<the site's content container classes>"`:
+  `<x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" wrap="wrap" />`. Every block rendered by a default view is wrapped in
+  `<div class="{wrap}">`; blocks rendered by a site view are not (that view handles its own width). Without `wrap` the default blocks sit in `.fsc-wrap`
+  (`max-width: var(--fsc-content-width)`, 72rem, and `padding-inline: var(--fsc-content-pad)`), which only fits by accident.
+  A default block that renders nothing (an empty module block) adds no wrapper.
+- Site views for block types (`:views`, `config('content.blocks.<type>')`) are optional overrides, not a requirement. Write one only when the
+  markup itself must differ; do not write one to get width or spacing.
+- Already load the published `content.css` (`vendor:publish --tag=content-assets`)? Set `FSC_BLOCKS_INLINE_STYLES=false` to not print the inline copy.
+- `fsc:doctor` warns (`LET OP`) when a page template has `<x-content::page-blocks>` without `wrap` and the site does not have a view for every default block type.
+- After building, create a published test page in the Hub with every block type (richText, image, gallery, columns, cta, hero, embed/video,
+  html, form, articleList, legalDocument and the module blocks that are on: eventList, event, appointmentBooking, faq, productList,
+  newsletterSignup), open it at phone width (375px) and at desktop width and check: nothing runs past the content width, columns and gallery
+  are a grid on desktop and one column on the phone, images keep their ratio, the video is 16:9 at full content width, text is readable.
+  Also check: headings have a size (a reset strips them), rich text has paragraph spacing and list markers, a form is not stretched across the full
+  width, and the module blocks of modules that are off render nothing (`newsletterSignup` is the exception: it only checks that its route exists).
+  A module block that stays empty on a project whose module is on usually lacks site config: `appointmentBooking` needs `content.links.booking`
+  (or the Hub booking page switched on), `event`/`eventList` link to `content.links.event`; set them in a `config/content.php` that holds only `links`.
+  The Hub accepts a block of a module that is off when you save the page, so do not trust the editor list when you build the test page through the API.
+  Then delete the test page (and unpublish it first if it was live).
+
+
+### A19. Page builder in the portal: canvas, layouts, tones and your own block views (0.31)
+
+The portal's page builder shows the real site as its canvas: the preview of A17 with `preview.js` in protocol 2. The owner clicks a block to select it,
+types headings and text on the page, drags blocks, and chooses an "Indeling" (layout) and an "Achtergrond" (tone) per block. Nothing to configure for a site
+that only uses the default block views: install 0.31, keep the preview on (A17) and run `php artisan fsc:doctor`.
+
+**What the builder does with an older site (the canvas ladder).** The Hub decides per page load from the preview answer:
+
+| Site SDK | Canvas | Select, hover, reorder | Typing on the page | Layouts |
+|---|---|---|---|---|
+| 0.31 and up | the real site | yes | yes | yes |
+| 0.27 to 0.30 | the real site, protocol 1 | click and highlight | no (settings pane) | not offered |
+| below 0.27, no preview, or no `ready` within 5 s | the Hub's fallback renderer (same SDK views, neutral style, `--fsc-accent` only) | yes | yes | not offered |
+
+Layouts are offered only for what the **site** can render, so the editor never offers a choice the live page ignores. Placeholders for incomplete blocks
+(a labelled box where a required choice is still missing, view `content::blocks.fscPlaceholder`) exist from 0.31: a site below 0.31 never gets them, also
+after the portal switched to the fallback, so an incomplete block is absent from the preview until it is complete. Upgrade the site to 0.31.
+
+**Layouts and tones.** The keys are stored on the block as `layout` and `tone`; absent means the default. The default views print the classes below on the
+block root (`<section class="fsc-block fsc-block--hero fsc-block--layout-image-right fsc-block--tone-soft">`); the default layout and the tone `none` print nothing,
+so a block without the keys renders as before 0.31. The SDK's copy of the table is `Laravel\BlockLook::LAYOUTS` (first key is the default).
+
+| Type | Layouts (default first) | Tones |
+|---|---|---|
+| `hero` | `overlay`, `image-right`, `image-left` | yes |
+| `richText` | `standard`, `narrow` | yes |
+| `image` | `standard`, `wide` (edge to edge, outside `wrap`), `small` | no |
+| `gallery` | `grid`, `strip` | no |
+| `cta` | `standard`, `split` | yes |
+| `columns` | `plain`, `cards` | yes |
+| `articleList`, `productList` | `grid`, `list` | no |
+| `form` | `standard`, `card` | yes |
+| `embed` | `standard`, `wide` | no |
+| `eventList` | `cards`, `list` | no |
+| `event` | `standard`, `image-side` | no |
+| `appointmentBooking` | `standard`, `split` | yes |
+| `faq` | `accordion`, `open` | yes |
+| `newsletterSignup` | `standard`, `inline` | yes |
+| `legalDocument`, `html` | none | no |
+
+Tones: `none`, `soft` (`fsc-block--tone-soft`: tinted panel, `--fsc-tone-soft-bg`, padded with `--fsc-tone-pad`) and `accent` (`fsc-block--tone-accent`:
+`--fsc-accent` background, `--fsc-accent-contrast` text, round buttons). Every layout is one column below 40rem; side-by-side layouts start at 48rem.
+
+**Theme variables the builder reads.** After `init`, `preview.js` resolves these variables on the blocks root and posts them as the colour swatches of the
+settings pane: `--fsc-accent`, `--fsc-accent-contrast`, `--fsc-tone-soft-bg`, `--fsc-surface`, `--fsc-text`, `--fsc-muted`, `--fsc-border`. The owner never
+types a colour; the choices are "geen, licht, accent" drawn from these. Set them in the site's CSS (see "Ontwerp") and the swatches follow. The other layout
+variables are `--fsc-tone-pad`, `--fsc-narrow-width` (richText `narrow`, 42rem) and `--fsc-small-width` (image `small`, 32rem).
+
+**Your own block view in the builder.** A view you registered in `content.blocks.<type>` (or the `views` prop of `<x-content::page-blocks>`) is a site view.
+It is always selectable and editable in the settings pane; it gets layouts, tones and typing on the page only when it opts in. Three things, all optional:
+
+1. **Declare the layouts the view implements** in `config/content.php` under `block_layouts.<type>`, a subset of the table above. A layout that is not declared is
+   never offered, and a block that carries it renders as the default. Without an entry the builder offers no layouts for that type (`fsc:doctor` says
+   `LET OP`; an explicit `'<type>' => []` confirms that the view has none).
+2. **Print `$look` on the root of the block.** It is the class string for the resolved layout and tone (`fsc-block--layout-split fsc-block--tone-soft`, empty for the
+   defaults), and the SDK's own CSS styles those classes. A view that does its own styling reads `$layout` (resolved key, else the type's default) and `$tone`
+   (`none`, `soft`, `accent`) instead. The tone applies to the types in the table only.
+3. **Mark the fields that can be typed on the page** with `{!! $edit('field') !!}` (`$edit('html', 'rich')` for rich text). It prints
+   ` data-fsc-edit="field" data-fsc-edit-kind="plain"` in a portal preview and nothing on the live site. The field name is the key in the block
+   data (`heading`, `text`, `label`; `columns.0.html` for a column). In a preview an empty optional field must still print its element, or it cannot be clicked:
+   `@if (($block['text'] ?? '') !== '' || $preview)`. `$preview` is true in a portal preview only.
+
+A site view is not wrapped by the package: it brings its own container. Example 1, a `cta` that implements both layouts and the tones
+(`resources/views/blocks/cta.blade.php` in `examples/laravel`, shown here without the button variant):
+
+```php
+// config/content.php
+'blocks' => ['cta' => 'blocks.cta'],
+'block_layouts' => ['cta' => ['standard', 'split']],
+```
+
+```blade
+<div class="wrap">
+    <section class="fsc-block fsc-block--cta{{ ($look ?? '') === '' ? '' : ' ' . $look }}">
+        @if (($block['heading'] ?? '') !== '' || $preview)<h2 class="fsc-cta__heading"{!! $edit('heading') !!}>{{ $block['heading'] ?? '' }}</h2>@endif
+        @if (($block['text'] ?? '') !== '' || $preview)<p class="fsc-cta__text"{!! $edit('text') !!}>{{ $block['text'] ?? '' }}</p>@endif
+        <a class="fsc-button" href="{{ \FullStackStudio\Content\Html::href($block['href'] ?? '') }}"{!! $edit('label') !!}>{{ $block['label'] ?? '' }}</a>
+    </section>
+</div>
+```
+
+Example 2, a `hero` of the site's own design that has no layouts but can be typed on: declare `'hero' => []` (confirms "no layouts", the doctor stays quiet) and
+add only `$edit`. `$look` is not printed, so a tone picked for this block has no effect on this view; add `$look` to the root when it should.
+
+```php
+'blocks' => ['hero' => 'blocks.hero'],
+'block_layouts' => ['hero' => []],
+```
+
+```blade
+<header class="site-hero">
+    <h1{!! $edit('heading') !!}>{{ $block['heading'] ?? '' }}</h1>
+    @if (($block['subheading'] ?? '') !== '' || $preview)<p{!! $edit('subheading') !!}>{{ $block['subheading'] ?? '' }}</p>@endif
+</header>
+```
+
+`examples/laravel` shows the first example and a `/layouts-test` page (local only) with every type in every layout and tone: check it at 390 and 1280 px after
+changing the variables.
+
+**What a preview adds to the markup** (never on a live page). Each block is wrapped in `<div data-fsc-block="<id>" data-fsc-block-type="<type>"
+data-fsc-block-default="1|0" data-fsc-layouts="<layouts>" style="display: contents">`; `data-fsc-layouts` is the SDK table for a default view and
+`content.block_layouts.<type>` for a site view. A default view that printed nothing and every `fscPlaceholder` block print `<div class="fsc-preview-empty">label</div>`
+(the label is the registry name, escaped). The response carries `Server-Timing: fsc-hub, fsc-render`. The limit is `content.preview.rate_limit`, 240 requests per
+minute per token (`FSC_PREVIEW_RATE_LIMIT`); a builder session refreshes after every change. A site below 0.31 that needs the Hub fallback does not have to do anything.
+
+**`fsc:doctor`.** On a correct setup: `OK Paginabouwer kan op de pagina bewerken` and, with site views, `OK Eigen blokviews (...): layouts zijn gedeclareerd`. What fails:
+`FOUT Canvas van de paginabouwer ontbreekt` (`preview.js` empty or from before protocol 2), `FOUT Voorbeeldscript wordt niet geserveerd` (the route
+`content.preview.script` is missing; run `php artisan route:clear`, then `route:cache` again on deploy), `FOUT Voorbeeldmiddleware ontbreekt`; `LET OP`: `FSC_PREVIEW_PATH`
+other than `_fsc/p` (the portal assumes the default), a site view for a type with layouts without a `block_layouts` entry, an entry that names an unknown type or layout;
+`INFO`: a site view without `$edit` markers. Nothing is reported while the preview is switched off on purpose (`FSC_PREVIEW_ENABLED=false`).
+
+
+## Overschrijven
+
+The site's code always wins, by construction: the package registers its routes after the site's, skips a route whose method and URI the site already has, and
+uses a view the site publishes before the package's. Replace exactly one piece at the cheapest level that works:
+
+1. **Publish one view** and edit it: `php artisan vendor:publish --tag=content-site-article` (`content-site-page`, `-articles`, `-category`, `-event`, `-legal`) writes
+   `resources/views/vendor/content/site/article.blade.php`. The views get the same variables as an old site view (`$page`, `$article`, `$articles`, `$category`,
+   `$event`, `$document`, `$path`), so a view of an older site can move there unchanged. Another view name for a type: `content.auto.views.<type>`. Block views:
+   `resources/views/vendor/content/blocks/<type>.blade.php` or `config('content.blocks.<type>')`.
+2. **Add data** to a default view with an ordinary `View::composer('content::site.page', ...)`.
+3. **An own handler** for a type, the package keeps resolving and error handling: `content.auto.handlers.article => App\Http\Controllers\ArticleHandler::class` (an invokable
+   class that receives the `Illuminate\Http\Request` and the `FullStackStudio\Content\Laravel\Site\Resolved`). Types: `page`, `article`, `articles`, `category`, `event`, `legal`.
+4. **An own route** in `routes/web.php`: it wins. A designed page (home, landing page, contact) is exactly this: a route, a view, and `Content::seo([...])` for its meta (A5).
+
+Everything else is a switch: `FSC_AUTO=false` turns the whole layer off, `FSC_AUTO_<FEATURE>=false` one feature (table in "Ingebouwd"). On k8s an env change rolls out by itself.
+`config/content.php` stays sparse (only the keys you change); the package deep-merges the `auto` block, so a newer version's defaults still apply.
+
+## Bestaande site omzetten
+
+A site that was hand-built before 0.30 keeps its pages, views and routes on a newer package, but the update is **not a drop-in**: the out of the box
+site adds routes and middleware without any config (list below). Three stages, each reversible. Stage 1 first.
+
+**What changes without config (0.28 → 0.32)**, check each against the site in the Stage 1 inventory:
+
+- **Routes.** The content route (fallback `GET {fscPath}`: Hub pages, articles, events, legal documents for any path the site does not answer;
+  the site's own `Route::fallback()` wins). Early, before the site's route files (a root catch-all no longer swallows them): `api/health`,
+  `sitemap.xml`, `robots.txt` and the legal paths `privacyverklaring`, `algemene-voorwaarden`, `cookieverklaring`; a legal path without a published
+  Hub document behaves as before (the site's own route for it, else the Hub page at that path, else 404). The visitor pages `/a`, `/e`, `/n`, `/t`,
+  `/r` (plus `api/invoices/download`, `api/privacy/exports`, `api/v1/downloads` and `_fsc/x/verify`), registered before the site's routes.
+  `POST content/forms/{key}`, `POST content/webhook`, consent under `_fsc/c`. A site route with the same method and URI replaces the package's
+  (not for the visitor pages).
+- **Middleware** (only where the app has none of its own): `TrustProxies` at `*` (headers `for`, `proto`, `port`), `ForceHttps` in production,
+  `RedirectMiddleware` first in `web`. The content route runs in the `web` group, like a route in `routes/web.php`.
+- **Behaviour.** A double slash on the content route is a 308 to the local single-slash path. Form texts follow `FormLocale` (config, page
+  language, app locale, `nl`). `sitemap.xml` includes the site's own `web` GET routes (not behind login/guest/signed/verified, not with
+  `Route::domain()`, not thank-you pages; `->noSitemap()` and `sitemap.exclude` for the rest). Hub 404s and outages escaping site code render
+  `errors/404` / `errors/503` instead of a 500. `cf-connecting-ip` only counts from a trusted proxy.
+- **Opt-outs.** `FSC_AUTO=false` (all of the out of the box site), `FSC_AUTO_<FEATURE>=false` per feature, `content.auto.middleware` (e.g.
+  `'stateless'` for cookie free Hub pages: no session or CSRF until a form or `@csrf` needs it; doctor warns when the layout uses `csrf_token()`,
+  `session()`, `@error` or `$errors`), `content.auto.legal_paths = []`, `content.auto.hosts`.
+- **After the update.** `php artisan route:clear` once (sites with `route:cache`), then `php artisan fsc:doctor` with 0 `FOUT`.
+
+Proven on the pilot `hanami4you.nl` (root catch-all, events and articles at `/{slug}/`, trailing slashes, own block views); the notes under the tables
+are what the pilot needed beyond the bare steps.
+
+**Stage 1: bump only**, per site, one PR, no code removed:
+
+1. Inventory first: SDK version, root catch-all or fallback present, own sitemap/robots, CSP, trailing slashes, locales, root-level article template, any site route or Hub page path under `a/`, `e/`, `n/`, `t/`, `r/`, and **every global middleware of the site that redirects or blocks a path** (an own `TrailingSlash`, a maintenance or auth gate).
+2. `composer require fullstackstudio/content:<release>` with the constraint of the release that ships the batch (`^0.32` when 0.31 and 0.32 go out together: a caret on 0.x never crosses a minor, so `^0.31` does not install 0.32). Sites below 0.25 also follow the CHANGELOG steps in between. Before the tag, test with a composer path repository written on one line (`{ "type": "path", "url": "../<sdk checkout>/packages/content-sdk-php", "options": { "symlink": true, "versions": { "fullstackstudio/content": "0.32.0" } } }`) and the final constraint; after the tag delete that line and run `composer update fullstackstudio/content`. Never deploy with the path repository in place (the image build cannot see it).
+3. A site without a root catch-all gets `FSC_AUTO_PAGES=false` in its runtime env **before** the deploy.
+4. `php artisan fsc:doctor`: the "Automatisch" section must show `eigen route wint` or `uit` for every route feature, and **0 `FOUT`**. A `FOUT Bezoekerspagina's: een middleware van de site stuurt /a/l/fsc-doctor om naar ...` means a global middleware of the site (usually an own `TrailingSlash`) touches the visitor paths: add `a`, `e`, `n`, `t`, `r` to its skip list in this PR, or mailed booking and unsubscribe links break as soon as the Hub verifies the site. Deploy.
+
+**Stage 2: opt in per feature** (recipe for an agent; one site, one PR, one commit per step; order matters):
+
+| Step | Delete in the site | Then check |
+|---|---|---|
+| 1 | `trustProxies`, `RedirectMiddleware` prepend (`bootstrap/app.php`), `URL::forceScheme` | doctor: platform lines `automatisch`; a POST never answers `Location: http://` |
+| 2 | Health route | `curl /api/health` → `{"ok":true}` |
+| 3 | Robots route | `curl /robots.txt` identical to before |
+| 4 | Sitemap route. Mark thank-you and account pages `->noSitemap()` | diff of the sorted URL list before/after is empty or explained (compare with `robotsIndex` on, or on the Hub's preview of it) |
+| 5 | Layout: the five components → `head` + `scripts`; pass `:meta`/`path` only for the site's own designed pages | `<title>`, description, canonical, og tags, JSON-LD per page type identical; exactly one of each |
+| 6 | Consent partial, `ConsentController`, `/api/consent` route (or keep them and set `FSC_AUTO_CONSENT=false`) | one banner; choice stored; proof recorded in the Hub; hidden in the portal preview |
+| 7 | `errors/503` when it is the plain one (keep `errors/404` when it is designed, and a designed standalone `errors/503`) | unknown path → 404 with the tracker hook; wrong `FSC_API_URL` locally → 503 |
+| 8 | `LegalController` + route; move `legal.blade.php` to `vendor/content/site/legal.blade.php` if it is designed | each legal URL 200 with the current version |
+| 9 | Catch-all route + `PageController::show`; move `page`/`article`/`event` views to `resources/views/vendor/content/site/`; set `content.links.event` when events are served on-site; delete `TrailingSlash` for WordPress rebuilds | every URL of the old sitemap: same status, same canonical, same h1; portal preview renders |
+| 10 | Nothing: run `fsc:doctor --online` (0 `FOUT`, 0 `LET OP`) and the curl checks of "Controleer je site" on the test address, then live | |
+
+**Order for a site with a root catch-all** (`Route::get('/{path}', ...)` in `routes/web.php`): 1, 3, 4, 5, 6, 7, then **2, 8 and 9 in one commit**, then 10.
+From 0.32 the package registers `api/health` and the legal paths before the site's route files, so the catch-all does not shadow them (it still wins over the content route, the
+sitemap and the robots route, which are registered after both `routes/api.php` and `routes/web.php`). A site that still has its own health route or legal routes keeps them: a route
+with the same method and URI replaces the package's. Deleting them is safe in any order; with the old SDK (below 0.32) deleting the health route first gave a 404 on `/api/health`
+(doctor: `FOUT GET /api/health ontbreekt`, `Healthcheck: eigen route wint: {path}`) and deleting the legal route first made the catch-all serve a Hub page with the same path instead of the legal document.
+
+Notes per step:
+
+- **Step 4, trailing slashes.** On a site with trailing slashes set `'auto' => ['trailing_slash' => true]` in `config/content.php` at this step, not at step 9: without it the
+  automatic sitemap drops the slash from every URL (also from an article template `/{slug}/`). It is a property of the site's URLs, so it belongs in the repo, not in the
+  runtime env. The site's own `TrailingSlash` may stay until step 9; both answer the same 301. Check the old `extra` list too: `url('/blog/')` drops the slash, so the old
+  sitemap often listed the designed pages without it (the automatic one gets it right).
+- **Step 4, how to diff.** While `robotsIndex` is off the sitemap is empty before and after. Render it with the Hub's answer patched to `robotsIndex: true` (a script that boots
+  the app, binds a `ContentClient` whose `Transport` wraps `CurlTransport` and rewrites `"robotsIndex":false`, and handles `GET /sitemap.xml`; bind it after `$kernel->bootstrap()`,
+  or the provider replaces it), once before and once after deleting the route.
+- **Step 5, designed pages.** The old `$meta` was a resource (`title`, `seoTitle`, `seoDescription`); the new `meta` and `Content::seo()` take overrides: the final `title` (no
+  site name is appended) and `description`. So `['seoTitle' => X, 'seoDescription' => Y]` becomes `Content::seo(['title' => X, 'description' => Y])` in the controller, and the
+  view gets no `meta`/`path` at all. An error view sets its title with `@php(\FullStackStudio\Content\Laravel\Facades\Content::seo(['title' => '...']))` above `@extends`.
+- **Step 5 before step 9.** As long as the site's own catch-all renders Hub pages and articles, the head cannot know them: write `<x-content::head :page="$page ?? null" :article="$article ?? null" />`
+  and drop the props again in the step 9 commit. Write `<x-content::scripts :consent="false" />` until step 6, or the site shows two banners in between.
+- **Step 5, JSON-LD.** Not identical by design: articles gain `Article` JSON-LD and events `Event` JSON-LD, and a 404 loses its canonical.
+- **Step 6.** The default banner sits bottom left on wide screens; a site whose banner sat elsewhere moves it with plain CSS (`.fsc-consent:not([hidden]) { inset-inline: auto 1.25rem; }`
+  in a `min-width` query) and themes it with `--fsc-consent-bg` and `--fsc-consent-text`. Delete the old banner CSS. Never send a consent POST to a customer's project to "check the
+  proof": check that `POST /_fsc/c` answers 422 to an invalid body.
+- **Step 7.** A designed standalone `errors/503` (contact details, house colours, no layout and no components) stays: the package only adds `Retry-After` and `no-store`.
+- **Step 9, event pages.** The package hands its event view only the public event fields (`capacity`, the total seats, is one of them from 0.32; the sold and registration
+  counters, `seo`, `seoTitle` and `seoDescription` are not). The head of an event prints the event title through the project's title template (`"<title> | <site>"`, like a page), and
+  as description the summary, else the first words of the description, else the project's default description. Anything more (a custom title or description) is a
+  `View::composer('content::site.event', ...)` that reads `$content->events->get($slug, ['cache' => true])` (the answer the resolver already cached, no extra Hub call) and calls
+  `Content::seo([...])`.
+- **Step 9, view data.** The package's views get `$page`/`$article`/`$event`/`$document`, `$path` and `$resolved`, nothing else: data the old controller passed (reviews, a site
+  config) comes from `config()` or a composer. `$path` is the resolved path **without** a trailing slash; use `request()->getPathInfo()` where the old view relied on the slashed path.
+- **Step 9, block views.** Move site block views from the `:views` prop of `<x-content::page-blocks>` to `content.blocks` in `config/content.php`: the page builder only
+  sees views registered there. The doctor reads a `:views` array in the tag or a `$views = [...]` array in the same view; a variable it cannot read (set in a controller or
+  composer) gives a `LET OP` that asks for `content.blocks`. Declare `content.block_layouts.<type>` (`[]` for a view without layouts) and add `$edit(...)` markers so headings and texts can be typed on the canvas.
+- **Step 10.** `LET OP APP_URL is geen https` is expected locally (http dev server); it must be the https address in the runtime env.
+
+Designed pages (home, contact, landing pages) and their controllers stay: they are the site's own routes and win. A site may stop after any step.
+
+
+## Handmatig (oude opzet)
+
+Only for a site built before 0.30 that has not moved to the automatic layer yet, or that switched a feature off (`FSC_AUTO_<FEATURE>=false`) and builds it itself. A
+new site never needs anything in this section: every snippet here is what the package now does by itself ("Ingebouwd"). The code below still works, because the
+package keeps every old component and helper, and the site's own route or view always wins. Move off it one step at a time ("Bestaande site omzetten").
+
+### A5 handmatig: the layout with five components
+
+`resources/views/layouts/app.blade.php` from before `<x-content::head />` and `<x-content::scripts />` did all of this (A5). Order matters: meta first in `<head>`, analytics last in `<body>`. Still valid; it is de-duplicated against the two new components.
+
+```blade
+<!doctype html>
+<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    @isset($page)
+        <x-content::meta :page="$page" :path="$path ?? null" />
+    @elseif (isset($article))
+        <x-content::meta :page="$article" :path="'/blog/' . $article['slug']" type="article" />
+    @else
+        <x-content::meta :path="request()->getPathInfo()" />
+    @endisset
+    <x-content::head />      {{-- site standards: verification metas, favicon, theme colour, LocalBusiness JSON-LD, the owner's head code (consent-gated), dev panel --}}
+    <x-content::errors />    {{-- browser errors to GlitchTip through /_fsc/e (module errors) --}}
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
+</head>
+<body>
+    ...
+    @include('partials.consent-banner')                          {{-- own banner, see "Eigen cookiebanner" below --}}
+    <x-content::body-end />                                      {{-- the owner's body code (consent-gated) and tel:/mailto:/WhatsApp click events --}}
+    <x-content::analytics :status="$fscStatus ?? null" />        {{-- analytics (module analytics); load before any other tag script --}}
+</body>
+</html>
+```
+
+| Component | Renders | With its module off |
+|---|---|---|
+| `<x-content::meta>` | title (with the project template), description, canonical, robots (`noindex` on a test site), Open Graph, Twitter | the page's own fields |
+| `<x-content::head />` | `@layer fsc-rich;`, verification, favicon, apple-touch-icon, theme-color, LocalBusiness JSON-LD, own head code, dev panel tags (only with the devmode cookie) | only the layer line |
+| `<x-content::errors />` | config block + `/_fsc/e/reporter.js` | nothing |
+| `<x-content::body-end />` | own body code, click events | nothing |
+| `<x-content::analytics />` | Umami and/or the native tracker, attribution, conversion helper | nothing |
+
+- The canonical comes from the `path` you pass, never from the request URL. Never use `request()->fullUrl()` or `url()->full()` for canonical,
+  `og:url` or share links: the query can hold `?fscn=` (newsletter click token) and utm values.
+- `<x-content::meta>` renders no hreflang (`<x-content::head :page="$page" />` does, A5). A multilingual site with this layout adds `<link rel="alternate" hreflang="...">` itself (see "Meertalige site" under the
+  module sections).
+- The components put the CSP nonce (`Vite::cspNonce()`) on every `<script>`/`<style>` they print, or pass `nonce="..."`.
+- All five survive a Hub outage: the last good answer or nothing, one warning in the log and a short pause (15 s) before the next try.
+
+Verify: `fsc:doctor` line `Layout ... heeft meta, head, errors, body-end en analytics`; `curl -s https://<site>/ | grep -c 'rel="canonical"'` is 1.
+
+### A3 handmatig: error handling in a controller of your own
+
+The package controllers do this themselves (A3). In a controller of your own: a 404 from the Hub is a 404 on the site; anything else is `report($e)` and a 503. A server
 token reads drafts, so public pages show `status: published` only.
 
 ```php
@@ -104,10 +879,10 @@ try {
 
 Verify: with a wrong `FSC_API_URL` locally a Hub page answers 503 (not 500); an unknown path answers 404.
 
-### A4. https, proxy and sessions
 
-Behind Cloudflare and the ingress every request arrives as plain http. Without these three, `redirect('/bedankt')` became `http://...`, the CSP
-`form-action 'self'` blocked it and forms hung on "versturen"; and a cookie session gave 502 "upstream sent too big header" on every form error.
+### A4 handmatig: proxy, https and the redirect middleware in your own code
+
+The package does the first two itself (A4); this is the code a site had before, and what an app sets itself to take precedence. A cookie session gave 502 "upstream sent too big header" on every form error.
 
 ```php
 // bootstrap/app.php
@@ -134,54 +909,8 @@ public function boot(): void
 Verify: `fsc:doctor` lines `SESSION_DRIVER`, `APP_URL`, `forceScheme`, `trustProxies`; `curl -sI -X POST https://<site>/content/forms/x` never shows
 `Location: http://`.
 
-### A5. Layout: five components
 
-`resources/views/layouts/app.blade.php`; every public page extends it. Order matters: meta first in `<head>`, analytics last in `<body>`.
-
-```blade
-<!doctype html>
-<html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    @isset($page)
-        <x-content::meta :page="$page" :path="$path ?? null" />
-    @elseif (isset($article))
-        <x-content::meta :page="$article" :path="'/blog/' . $article['slug']" type="article" />
-    @else
-        <x-content::meta :path="request()->getPathInfo()" />
-    @endisset
-    <x-content::head />      {{-- site standards: verification metas, favicon, theme colour, LocalBusiness JSON-LD, the owner's head code (consent-gated), dev panel --}}
-    <x-content::errors />    {{-- browser errors to GlitchTip through /_fsc/e (module errors) --}}
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
-</head>
-<body>
-    ...
-    @include('partials.consent-banner')                          {{-- A10 --}}
-    <x-content::body-end />                                      {{-- the owner's body code (consent-gated) and tel:/mailto:/WhatsApp click events --}}
-    <x-content::analytics :status="$fscStatus ?? null" />        {{-- analytics (module analytics); load before any other tag script --}}
-</body>
-</html>
-```
-
-| Component | Renders | With its module off |
-|---|---|---|
-| `<x-content::meta>` | title (with the project template), description, canonical, robots (`noindex` on a test site), Open Graph, Twitter | the page's own fields |
-| `<x-content::head />` | `@layer fsc-rich;`, verification, favicon, apple-touch-icon, theme-color, LocalBusiness JSON-LD, own head code, dev panel tags (only with the devmode cookie) | only the layer line |
-| `<x-content::errors />` | config block + `/_fsc/e/reporter.js` | nothing |
-| `<x-content::body-end />` | own body code, click events | nothing |
-| `<x-content::analytics />` | Umami and/or the native tracker, attribution, conversion helper | nothing |
-
-- The canonical comes from the `path` you pass, never from the request URL. Never use `request()->fullUrl()` or `url()->full()` for canonical,
-  `og:url` or share links: the query can hold `?fscn=` (newsletter click token) and utm values.
-- hreflang is **not** rendered by the SDK. A multilingual site adds `<link rel="alternate" hreflang="...">` itself (see "Meertalige site" under the
-  module sections).
-- The components put the CSP nonce (`Vite::cspNonce()`) on every `<script>`/`<style>` they print, or pass `nonce="..."`.
-- All five survive a Hub outage: the last good answer or nothing, one warning in the log and a short pause (15 s) before the next try.
-
-Verify: `fsc:doctor` line `Layout ... heeft meta, head, errors, body-end en analytics`; `curl -s https://<site>/ | grep -c 'rel="canonical"'` is 1.
-
-### A6. Routes: sitemap, robots, health, catch-all
+### A6 handmatig: sitemap, robots, health and the catch-all
 
 ```php
 // routes/web.php
@@ -232,38 +961,24 @@ public function show(string $path): View
 Verify: `curl -s https://<site>/sitemap.xml | head -3` (XML), `curl -s https://<site>/robots.txt` (has `Sitemap:`), `curl -s https://<site>/api/health`
 gives `{"ok":true}`, `curl -s -o /dev/null -w '%{http_code}' https://<site>/bestaat-niet` gives 404; `fsc:doctor` lines for each route.
 
-### A7. Redirects from the Hub
 
-`RedirectMiddleware` first in the web group (snippet in A4). It looks up GET/HEAD paths (skips `/api`, `/build`, `/storage`, `/_fsc` and files with an
+### A7 handmatig: the redirect middleware
+
+`RedirectMiddleware` first in the web group (snippet in A4 handmatig). It looks up GET/HEAD paths (skips `/api`, `/build`, `/storage`, `/_fsc` and files with an
 extension), caches every answer (also "no redirect"), keeps the query string (utm, click ids) and pauses 15 s when the Hub is down.
 Your own redirects (route redirects, `www` to apex) must keep the query string too (`$request->getQueryString()`; nginx `return 301
 https://example.nl$request_uri;`). Verify: `fsc:doctor` line `RedirectMiddleware staat vooraan`; a redirect made in the Hub answers
 `curl -sI https://<site>/oud?utm_source=x` with `Location: .../nieuw?utm_source=x`.
 
-### A8. Webhook (cache invalidation)
 
-Reads are cached under tags (default TTL 3600 s). The webhook clears them at once. `FSC_WEBHOOK_ENABLED=true` + `FSC_WEBHOOK_SECRET` registers
-`POST /content/webhook` (api group, no CSRF); in the Hub create a webhook to `https://<site>/content/webhook` with `events: ["*"]` (or at least
-include `site.updated`). Do not build your own cache layer or webhook handler; listen to `FullStackStudio\Content\Laravel\Events\ContentWebhookReceived`
-for extra work. With several replicas use a shared cache store (`FSC_CACHE_STORE=redis`).
-Verify: `fsc:doctor` lines `Webhookroute` and `FSC_WEBHOOK_SECRET`; the signature test under "Controleer je site" answers 200; an unsigned POST 401.
+### A8 handmatig: the webhook route
 
-### A9. Forms through the Hub
+The route registers itself when `FSC_WEBHOOK_SECRET` is set (A8). To register it yourself, for instance with another middleware group: set `FSC_WEBHOOK_ENABLED=false` and call
+`Content::routes()` in a routes file (the route name is `content.webhook`). In the `web` group exempt it from CSRF: `$middleware->validateCsrfTokens(except: ['content/webhook']);`.
 
-The form route is on by default (`FSC_FORMS_ENABLED=false` switches it off); put `<x-content::form form-key="contact" />` where the form goes. The package route validates, submits server-side with
-the visitor IP, keeps the honeypot and Turnstile, sends the attribution (utm, click ids) and the consented browser id along, and redirects back with
-errors or the success message. **The site sends no mail and has no SMTP**: the Hub mails the owner and confirms to the visitor. Custom form UI:
-"Forms" in the recipes below.
+### A10 handmatig: your own cookie banner (consent contract)
 
-- 🚨 Never send a test submission that reaches the customer. Point the form's notify recipients in the Hub to an address of your own (FullStack
-  Studio: `info@fullstackstudio.nl`) and check that before a single test; a confirmation to the visitor goes to the address you type.
-- File fields need nothing extra (the component makes the form multipart); raise the upload limit of the image (`FSC_UPLOAD_MAX_MB`) when needed.
-
-Verify: `fsc:doctor` line `Formulierroute`; the form page shows the fields; submitting it empty shows Dutch field errors and no 502.
-
-### A10. Cookie banner (consent contract)
-
-There is no banner component in the package (it needs page JavaScript). Every site has one anyway: without a stored choice nothing that needs
+The package has a default banner (A10). A site that sets `FSC_AUTO_CONSENT=false` builds its own on this contract: without a stored choice nothing that needs
 consent runs (the owner's own `analytics`/`marketing`/`preferences` code, heatmaps, session replay, the consented browser id), so a site without a
 banner silently loses all of that. The contract:
 
@@ -273,7 +988,7 @@ localStorage.setItem('fsc-consent', JSON.stringify(choice));                    
 window.dispatchEvent(new CustomEvent('fsc:consent', { detail: choice }));        // this page activates at once
 ```
 
-**Hide the banner in the portal preview.** The page editor shows the page through the site itself (A17); the editor must see the page, not a
+**Hide the banner in the portal preview.** (The default banner does it by itself.) The page editor shows the page through the site itself (A17); the editor must see the page, not a
 consent prompt, and a preview never records consent. The preview response has `data-fsc-preview` on `<html>` (and `window.fscPreviewMode`), so:
 
 ```css
@@ -426,13 +1141,11 @@ privacy statement does); bump `version` in the Hub when texts or categories chan
 Verify: `fsc:doctor` line `Cookiebanner gevonden`; in a private window the banner shows; after "Alleen noodzakelijk" no `recorder.js` request and
 no consent-gated `<script>` runs; after "Alles accepteren" they do; `localStorage['fsc-consent']` holds the choice.
 
-### A11. Legal pages and the privacy statement
 
-Every site has a privacy statement (and, when it sells or books, terms) linked from the footer and set as `policyUrl` of the banner. The text lives
-in the Hub, not in the repo: module `legal` (`$content->legal->get('privacy_statement')`, kinds `terms`, `privacy_statement`, `cookie_statement`, ...;
-render `bodyHtml` with `<x-content::article-body>`) or an ordinary Hub page. Route it before the catch-all,
-`Route::get('/privacyverklaring', [LegalController::class, 'privacy'])->name('privacy');`, with a controller that tries the legal document first and
-falls back to a Hub page with the same path:
+### A11 handmatig: a legal controller of your own
+
+The package serves the legal texts (A11). This is the controller a site had before: `Route::get('/privacyverklaring', [LegalController::class, 'privacy'])->name('privacy');`, routed before the
+catch-all, which tries the legal document first and falls back to a Hub page with the same path:
 
 ```php
 <?php
@@ -490,39 +1203,10 @@ class LegalController extends Controller
 `<x-content::article-body :html="$document['bodyHtml'] ?? null" />`; give the layout's meta a title for it
 (`@elseif (isset($document)) <x-content::meta :page="['title' => $document['title'] ?? null]" :path="$path ?? null" />`).
 
-The statement must name what this package does on the site. Give the owner these sentences (Dutch sites; translate for others) for every
-feature that is on:
 
-| When | Sentence |
-|---|---|
-| Always (forms) | "Wat je via een formulier stuurt, slaan we op in ons websitebeheer (FullStack Hub) en sturen we per e-mail naar ons door. We bewaren daarbij ook via welke campagne of link je op de site kwam, zonder cookies." |
-| Module `analytics`, engine Umami | "We meten bezoeken met Umami, een privacyvriendelijke statistiekdienst zonder cookies; IP-adressen worden niet opgeslagen. Alleen als je cookies accepteert, analyseren we ook anoniem klikken en navigatie (heatmaps en sessie-opnames, waarbij alles wat je typt verborgen blijft)." |
-| Module `analytics`, engine native | "[Bedrijfsnaam] meet het gebruik van deze website met FullStack Hub Analytics, een dienst van FullStack Studio die zonder cookies werkt en niets op uw apparaat opslaat of uitleest. Zonder uw toestemming wordt per dag een tijdelijk kenmerk berekend uit uw IP-adres, uw browserkenmerken en een geheime dagwaarde die daarna wordt vernietigd; uw IP-adres wordt niet bewaard en alleen gebruikt om land, regio en plaats te bepalen. Een bezoek eindigt na 30 minuten zonder activiteit. Herkenning over meerdere dagen gebeurt alleen als u analytische cookies accepteert (cookie fsa_pid, 13 maanden); die toestemming kunt u altijd intrekken. Met die toestemming analyseren wij ook klikken (heatmaps) en bij formulieren welk veld u als laatste aanraakte, nooit wat u typt. Signaleert uw browser Global Privacy Control, dan bewaren wij nooit een kenmerk. Gegevens worden in de EU bewaard, als ruwe gegevens maximaal [13/25/37] maanden. FullStack Studio verwerkt deze gegevens als verwerker voor [Bedrijfsnaam]." (engine `both`: both sentences; replace `[13/25/37]` by the project's `retentionMonths`, see "Template notes" below) |
-| Module `analytics`, engine native, with forms | "Bij formulieren meten we of je het formulier start en verstuurt en hoe lang dat duurt, zonder wat je invult. Heb je toestemming gegeven voor statistieken, dan zien we ook bij welk veld je afhaakt (alleen de naam van het veld, nooit wat je typt)." |
-| Module `errors` | "Technische fouten op deze site melden we aan onze foutmonitoring, zonder persoonsgegevens." |
-| Intelligence recognition (members or chat) | "Log je in, dan herkennen we je bij latere bezoeken (cookie fsi_rec, 6 maanden) om relevante inhoud te tonen. Dat doen we alleen als je toestemming hebt gegeven voor statistieken." |
-| Personalisation or recommendations | "Heb je toestemming gegeven voor statistieken, dan kunnen de inhoud en producten die je ziet afhangen van de pagina's die je eerder bekeek." |
-| Newsletter click links | "Klik je op een link in onze nieuwsbrief, dan registreren we welke link in welke verzending is aangeklikt, om te zien welke onderwerpen aanslaan. Heb je op deze site toestemming gegeven voor statistieken, dan koppelen we je bezoek ook aan je inschrijving voor de nieuwsbrief, zodat we je relevantere inhoud kunnen tonen." |
-| Account data via the chat (own portal) | "Ben je ingelogd, dan kan de chat op jouw vraag gegevens uit je eigen account opzoeken (zoals facturen of tickets) om je vraag te beantwoorden. De chat bewaart die gegevens niet." |
-| `FSC_PID_COOKIE_DOMAIN` set | name the shared cookie `fsa_pid` and the sibling host that reads it |
+### A12 handmatig: error pages of your own
 
-Template notes for the native engine (plan `analytics-complete.md` F2). What the sentence says is what the collector does, so do not soften or extend it:
-
-- **Without consent** (no cookie, nothing read from or stored on the device): visits are counted with a hash of IP + user agent + project + a salt that
-  changes every day (Europe/Amsterdam day) and is never stored after that day; a session ends after 30 minutes without activity; there is no recognition
-  across days. The IP address is never stored; it is only used for the hash, for the rough location (country, region, city) and for rate limiting, and then
-  discarded. A city only shows in totals from 2 visits. Bots are excluded. Global Privacy Control (`Sec-GPC`) is respected: such a visitor is always counted as
-  without consent, and the SDK never sets `fsa_pid`.
-- **With consent** (category `analytics`): the cookie `fsa_pid` (13 months) for returning visitors and paths across days, heatmaps and form field analysis
-  (only which field was touched last, never what was typed). With the module Intelligence, add the Intelligence sentences below.
-- **Retention**: replace `[13/25/37]` by `GET /api/v1/analytics` -> `analytics.retentionMonths` (13 when absent).
-- The portal page "Wat meten we" (Analytics, `/analytics/privacy`) shows the same text with a copy button for the customer.
-
-Verify: `curl -s https://<site>/privacyverklaring` answers 200 with the sentences above; the footer and the banner link to it.
-
-### A12. Error pages
-
-- `resources/views/errors/404.blade.php` in the site's style: `@extends('layouts.app', ['fscStatus' => 404])` (the layout passes it to
+- `resources/views/errors/404.blade.php` in the site's style (the package's default 404 does this for you, A12): `@extends('layouts.app', ['fscStatus' => 404])` (the layout passes it to
   `<x-content::analytics :status>`, so the native tracker counts a 404). That is the **404 hook**: the tracker then sends one `not_found` event per
   page load with the scrubbed `path` and the `referrer_host` (never a query or a full referrer URL), no consent needed, so the Hub can list broken
   links. An equivalent marker works too: `data-fsa-404` on `<html>` or `<body>` of the 404 view (when the layout cannot take a variable). Keep the
@@ -535,226 +1219,6 @@ Verify: `fsc:doctor` lines `errors/404`, `errors/404 meldt zich bij de tracker` 
 `data-fsa-404`) and `errors/503`; `curl -s -o /dev/null -w '%{http_code}' https://<site>/bestaat-niet` is 404 and shows your page, and
 `curl -s https://<site>/bestaat-niet | grep -c 'data-status="404"\|data-fsa-404'` is at least 1.
 
-### A13. Content-Security-Policy (only when the site sends one)
-
-A site without a CSP needs nothing here. With one, use a nonce-based `script-src`/`style-src` and merge the SDK sources:
-
-```php
-// app/Http/Middleware/ContentSecurityPolicy.php, appended to the web group
-Vite::useCspNonce();                                      // before rendering: the components take this nonce
-$response = $next($request);
-$nonce = Vite::cspNonce();
-$csp = "default-src 'self'; script-src 'self' 'nonce-{$nonce}'; style-src 'self' 'nonce-{$nonce}'; "
-    . "img-src 'self' data: https://hub.fullstackstudio.nl https://content.fullstackstudio.nl; connect-src 'self'; worker-src 'self' blob: data:; "
-    . "form-action 'self'; frame-ancestors 'self'";
-$response->headers->set('Content-Security-Policy', Content::analyticsCspMerge(Content::siteCspMerge($csp)));
-```
-
-- `form-action` also applies to the redirect after a POST: `'self'` only works with A4 (https). A payment form redirects to the checkout of
-  the payment provider: add that host (look at one `payment.checkoutUrl`).
-- The chat widget (module `chatbot`) needs `https://hub.fullstackstudio.nl` and `https://content.fullstackstudio.nl` in `script-src` and `connect-src`.
-- First-party analytics, error reporting, the address field and the dev panel need nothing beyond `'self'`.
-- The portal preview (A17) needs nothing either: its script is same-origin (and carries the Vite nonce when one is set), and on the preview
-  response only the SDK replaces `frame-ancestors` with the portal origin. Keep `frame-ancestors 'self'` (or none) for every other page. Never
-  set `X-Frame-Options` or `frame-ancestors` in nginx or Apache: PHP cannot change those, and the preview can then not be framed.
-- Page builder blocks (0.28): the module blocks need nothing (their only inline script, the FAQ JSON-LD, carries the nonce). An isolated
-  `html` block ("HTML-code", the default) is an iframe on the site's own route `/_fsc/h/{pageId}/{block}`: the page needs only
-  `frame-src 'self'` (`siteCspMerge()` adds it when such a block is on the page, also over `frame-src 'none'`), never the hosts of the
-  customer's code. That frame document carries its OWN policy (permissive sources for that block only, `sandbox allow-scripts allow-popups
-  allow-forms allow-popups-to-escape-sandbox`, `frame-ancestors 'self'`), so keep your CSP middleware in the `web` group: a global one (or
-  nginx/Apache) would replace it on `/_fsc/h`. An inline block (`isolate: false`, staff only) runs in the page: its hosts are added by
-  `siteCspMerge()` for that page, and its scripts get the page nonce. In the portal preview isolated blocks are `srcdoc` frames that inherit
-  the preview response's policy (with its nonce); nothing to configure. `fsc:doctor` warns for a CSP outside PHP, without `siteCspMerge()`,
-  or in the global middleware.
-
-`siteCspMerge()` takes an array (returns an array) or a CSP string (returns a string). A missing directive starts from `default-src`; without
-`default-src` it stays out (adding it would forbid the rest). An existing `script-src-elem`/`style-src-elem` gets the sources too. Hosts that a script
-loads later by itself are not in the snippet: add those by hand. For Google Analytics 4 / Google Tag Manager that is `connect-src` (and `img-src`):
-`https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com`.
-
-Verify: the browser console shows no CSP errors on a page, after accepting cookies and after submitting a form.
-
-### A14. Built in: nothing to do, do not break it
-
-The provider registers these itself; do not copy, wrap or block them:
-
-| What | Where | Note |
-|---|---|---|
-| Analytics proxy and native collector | `/_fsc/a/*` | no session, no CSRF; do not put auth or a CDN cache on `/_fsc/a/api/*` and `/_fsc/a/e` |
-| Error reporter and tunnel | `/_fsc/e/reporter.js`, `POST /_fsc/e/envelope` | also reports backend exceptions through Laravel's handler; do not add `sentry/sentry-laravel` |
-| Address autocomplete | `/_fsc/address/*` | for `<x-content::address-field>` |
-| Dev panel | `?fsc_devmode=1`, `/_fsc/d/*` | off for everybody; a CDN that caches HTML must bypass it for the cookie `fsc_devmode=1` |
-| Response headers | global middleware `ContentResponseHeaders` | `Link: <Hub origin>; rel=preconnect` and `X-FSC-SDK` on successful HTML pages; nothing to do, an existing `Link` header is kept |
-| Newsletter click links | global middleware `NewsletterClickLink` | never read, strip or store `?fscn=` yourself |
-| Cookie encryption exceptions | `fsi_rec`, `fsi_sess` | the provider calls `EncryptCookies::except()`; a cookie of your own that JavaScript writes and PHP reads needs `$middleware->encryptCookies(except: [...])` too |
-| Intelligence routes | `/_fsc/i/*` | only while `FSC_INTELLIGENCE_ENABLED=true` |
-| Portal preview | global middleware `PreviewRequest`, `POST /_fsc/p`, `/_fsc/p/preview.js` | no session, no CSRF, never cache or block `/_fsc/p` (A17) |
-
-#### Visitor pages on the site's own domain (0.30, `content.auto.visitor_pages`)
-
-The Hub has pages for visitors that open from a link in a mail or SMS: booking and cancel links, the calendar feed, event signup and tickets,
-newsletter confirm, unsubscribe and manage links, support tickets and returns, and the download links for invoices, privacy exports and
-orders. With this SDK those links are on **the site's own domain** (`https://<site>/a/l/<token>`), not on the Hub's. The SDK answers them
-itself and forwards each request to the Hub with the server token; **no site code is needed**, and none should be written.
-
-| Group | Paths on the site (same as on the Hub) |
-|---|---|
-| Appointments | `/a/b/{slug}`, `/a/b/{slug}/{serviceId}`, `/a/l/{token}`, `/a/c/{token}` (also `/afspraak`, `/afspraak.ics`, `/verzetten`), `/a/f/{token}`, `/a/ontvangen` |
-| Events | `/e/i/{projectSlug}`, `/e/i/{projectSlug}/{eventSlug}`, `/e/t/{token?}` |
-| Newsletter and members | `/n/c/{token}`, `/n/u/{token}`, `/n/l/{token}`, `/n/m/{token}` |
-| Tickets and returns | `/t/{token?}`, `/t/{token}/reply`, `/t/{token}/attachments/{id}`, `/r/{token?}` |
-| File links | `/api/invoices/download/{signed}`, `/api/privacy/exports/{token}`, `/api/v1/downloads/{token}` |
-
-- **Reserved paths.** `a/`, `e/`, `n/`, `t/`, `r/` (the paths above) and `/_fsc/x/verify` belong to the SDK. The routes are registered in
-  `boot()`, before the site's own routes, so a catch-all of the site does not shadow them; but a site route or a Hub page on one of these
-  paths is never reached (or, with an identical URI, replaces the proxy route and breaks the link). `fsc:doctor` reports both as `FOUT`,
-  and sends one sample path per group through the app to see that no middleware of the site redirects or blocks it (the Hub connection is
-  replaced by a stand-in for that check; nothing leaves the process).
-- **Not styled by the site.** The visitor sees the Hub's page (its own inline styling), without the site's layout, header, cookie banner or
-  analytics: the URL holds a capability token and the page loads nothing from third parties except the Turnstile script. The address bar, the
-  links and the mail are the site's. Do not try to wrap these pages in the site's layout.
-- **No session, cookie or CSRF of the site** on these routes (no middleware group), and a `Set-Cookie` of the Hub never reaches the browser.
-  The visitor's IP (`FSC_IP_HEADER`, default `cf-connecting-ip`), the `Origin` and the browser string travel along, so keep the IP header
-  right behind Cloudflare. A body over 1 MB (not a file upload) is refused with 413, an answer over 2 MB with 502; files (invoice PDF, ticket
-  attachment, download) are not streamed through the pod: the Hub answers with a short-lived redirect to its own file URL. Each proxied
-  request holds one of the pod's PHP workers for at most 20 s (`content.auto.visitor_pages.timeout`) and a visitor IP is limited to 120 per
-  minute (`per_minute`).
-- **CSP.** The page comes with its own `Content-Security-Policy` (and `Referrer-Policy`, `X-Robots-Tag`), which the SDK applies after the
-  whole middleware stack, so a global header middleware cannot replace it and a site `Content-Security-Policy-Report-Only` is removed. Keep
-  the site's CSP middleware in the `web` group (A13) and never set a CSP in nginx or Apache for these paths: a second header would be applied
-  on top of the Hub's and block the page.
-- **When the Hub links to the site.** Only after it verified the site. The Hub calls `GET https://<canonicalOrigin>/_fsc/x/verify?n=<nonce>`
-  and the SDK answers by calling the Hub with its server token and that nonce (always 204, whatever the Hub said; 10 per minute per IP). That
-  proves the public address reaches a proxying SDK of this project, Cloudflare and route shadowing included. The Hub checks after a change
-  of `canonicalOrigin`, every day, and on "Controleer site" in the portal; three failed daily checks in a row put the links back on the Hub.
-  Until then (a test address, a canonical origin that is not live yet, an old SDK) mails and feeds keep Hub links, so nothing breaks.
-  `fsc:doctor --online` prints `geverifieerd sinds ...` or `INFO nog niet geverifieerd door de Hub` with the reason, and a `LET OP` when
-  `FSC_UPLOAD_MAX_MB` is below the 10 MB per file that a ticket reply allows (module `tickets`).
-- **Switching off.** `FSC_AUTO_VISITOR_PAGES=false` removes the visitor routes; `/_fsc/x/verify` then answers 404, which makes the Hub
-  unverify the site at the next "Controleer site" (else after three daily checks). Links that were already mailed with the site's domain
-  need these routes: keep them on while such mails are in circulation, and when the domain changes, redirect the old domain to the new one
-  with the path kept.
-
-### A15. Staff and office traffic
-
-Office IPs and staff browsers must not build Intelligence profiles. With module `intelligence` on: `FSC_INTELLIGENCE_EXCLUDE_IPS=<IPs/CIDRs, comma-separated>`;
-the staff marker cookie `fsi_staff` (set by the FSS admin at staff login on `.fullstackstudio.nl`) is honoured automatically. Their visits still count in
-analytics, marked `fsi_ex`. Nothing to do while Intelligence is off.
-
-Your own visits: open any page of the site once with `?fsa_exclude=1` (the Hub portal has the link, "Eigen bezoeken uitsluiten"). The native tracker then
-stores `localStorage['fsa-exclude'] = '1'` (never a cookie) and that browser sends nothing at all: no pageview, no event, no browser id; the first-party
-Umami tracker and `fsc.js` stand down too. The parameter leaves the address bar at once. `?fsa_exclude=0` clears it. The flag is per browser and per site
-(origin); it needs no consent and no setup on the site, only the tracker.
-
-### A16. Hosting checklist (FSS platform)
-
-One container with nginx + PHP-FPM on port 3000, `HEALTHCHECK` on `/api/health`, `config:cache route:cache view:cache` at start, no secrets or `.env`
-in the image: copy `examples/laravel/Dockerfile` and `docker/`. Details: "Deploying on the FSS platform" in `README.md`.
-
-### A17. Voorbeeld vanuit het portaal (nothing to configure)
-
-The page editor in the portal shows a live preview of the page being edited, rendered by this site: its own route, controller, layout, CSS and
-view overrides, so the preview is exactly what the live URL will show. It is on by default with a server token; there is nothing to install or
-register. How it works:
-
-1. The portal posts a short-lived token (`fscpv_...`) to `POST /_fsc/p` in an iframe (never in a URL).
-2. The global middleware `PreviewRequest` checks the token's shape, limits it to 60 requests a minute per token (and refused tokens per IP), and asks the Hub for the
-   unpublished page (`ContentClient::getPagePreview()`, never cached). Any refusal is a bare 404; a `GET /_fsc/p` is always 404.
-3. The request is rewritten to an anonymous `GET <path>` of that page (no cookies, an in-memory session, every cache store pointed at a fresh
-   in-memory store, known full-page cache switches off), and passed on to your routes. When your route answers with a redirect to a path on the
-   same host (home page on `/`, a trailing slash, a locale prefix), that path is rendered inside the preview too (at most two hops). `getPage()` returns the preview page for that path; every other Hub call is the usual one.
-4. The response gets `/_fsc/p/preview.js` right after `<head>`, `data-fsc-preview` on `<html>`, `Cache-Control: private, no-store`,
-   `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`, no `Set-Cookie`/`ETag`/`Last-Modified`/`X-Frame-Options`, and a CSP whose
-   `frame-ancestors` is exactly the portal origin. On a refresh the script swaps the blocks without a reload.
-
-In a preview `<x-content::page-blocks>` marks each block (`data-fsc-block`, `display: contents`), `<x-content::analytics>` prints nothing and
-`<x-content::form>` is disabled. What the site must do:
-
-- Hide the cookie banner under `html[data-fsc-preview]` (A10).
-- Never set `X-Frame-Options` or `frame-ancestors` outside PHP (A13); `fsc:doctor` warns about `docker/`, `nginx.conf` and `public/.htaccess`.
-- Build pages through `getPage()` in the catch-all (A6), as always. If your routes put a page somewhere else than the Hub path (`/<slug>`)
-  and do not redirect there, set `content.preview.page_path`: a template (`/{locale}/{slug}`, `{path}`) or the class name of an invokable
-  `fn (array $page, string $hubPath): ?string` (not a closure: `config:cache`).
-- A full-page cache that writes outside Laravel's cache (files in `public/`, a CDN rule) can still store a preview under the live URL: skip
-  `/_fsc/p` there. `fsc:doctor` warns about known page-cache packages (`spatie/laravel-responsecache`, `silber/page-cache`, ...).
-- Third-party scripts written straight into a layout (a chat widget, a tag manager, a pixel) still run in the preview: they count the
-  editor as a visitor and can read the HTML source, which holds the preview token until `preview.js` removes it. Wrap them:
-  `@unless (\FullStackStudio\Content\Laravel\Facades\Content::isPreview()) ... @endunless` (or check `html[data-fsc-preview]` in JS).
-  The owner's own code from the Hub (`<x-content::head>`/`<x-content::body-end>`) is consent-gated and the analytics component is off already.
-- Do not put a CDN cache, auth or CSRF on `/_fsc/p`.
-
-Kill switch: `FSC_PREVIEW_ENABLED=false` (the portal then offers "Open in nieuw venster" or says the site must be updated). Path:
-`FSC_PREVIEW_PATH` (default `_fsc/p`; the portal assumes the default).
-
-### A18. Page blocks: content width, default styling, test page
-
-`<x-content::page-blocks>` renders every block type of the Hub page builder. The default views of the SDK are styled out of the box: the component
-prints one inline `<style>` (with the CSP nonce) the first time a page renders a block with a default view. No publish step, no CSS file to load.
-Its rules are all in `:where()` (zero specificity), so your own CSS always wins.
-
-- The page template MUST pass `wrap="<the site's content container classes>"`: `<x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" wrap="wrap" />`
-  (or `wrap="mx-auto max-w-5xl px-4"`, whatever the site's header and footer use). Every block rendered by a default view is wrapped in
-  `<div class="{wrap}">`; blocks rendered by a site view are not (that view handles its own width). Without `wrap` the default blocks sit in
-  `.fsc-wrap` (`max-width: var(--fsc-content-width)`, 72rem, and `padding-inline: var(--fsc-content-pad)`), which only fits by accident.
-  A default block that renders nothing (an empty module block) adds no wrapper.
-- Site views for block types (`:views`, `config('content.blocks.<type>')`) are optional overrides, not a requirement. Write one only when the
-  markup itself must differ; do not write one to get width or spacing.
-- Already load the published `content.css` (`vendor:publish --tag=content-assets`)? Set `FSC_BLOCKS_INLINE_STYLES=false` to not print the inline copy.
-- `fsc:doctor` warns (`LET OP`) when a page template has `<x-content::page-blocks>` without `wrap` and the site does not have a view for every default block type.
-- After building, create a published test page in the Hub with every block type (richText, image, gallery, columns, cta, hero, embed/video,
-  html, form, articleList, legalDocument and the module blocks that are on: eventList, event, appointmentBooking, faq, productList,
-  newsletterSignup), open it at phone width (375px) and at desktop width and check: nothing runs past the content width, columns and gallery
-  are a grid on desktop and one column on the phone, images keep their ratio, the video is 16:9 at full content width, text is readable.
-  Also check: headings have a size (a reset strips them), rich text has paragraph spacing and list markers, a form is not stretched across the full
-  width, and the module blocks of modules that are off render nothing (`newsletterSignup` is the exception: it only checks that its route exists).
-  A module block that stays empty on a project whose module is on usually lacks site config: `appointmentBooking` needs `content.links.booking`
-  (or the Hub booking page switched on), `event`/`eventList` link to `content.links.event`; set them in a `config/content.php` that holds only `links`.
-  The Hub accepts a block of a module that is off when you save the page, so do not trust the editor list when you build the test page through the API.
-  Then delete the test page (and unpublish it first if it was live).
-
-#### Site design (theme variables)
-
-Theme the blocks through variables first. A site sets about ten of them once and every default block follows. Defaults are neutral: text and fonts
-inherit from the site, the accent is blue.
-
-```css
-:root {
-    --fsc-font: inherit;                /* body font of the blocks */
-    --fsc-heading-font: "Fraunces", serif;
-    --fsc-text: #1f2937;
-    --fsc-muted: #6b7280;               /* captions, dates, meta lines */
-    --fsc-accent: #c2410c;              /* links in cards, event dates, focus rings */
-    --fsc-accent-contrast: #fff;
-    --fsc-surface: #fafaf9;             /* background of cards and boxes */
-    --fsc-border: #e7e5e4;
-    --fsc-radius: 0.75rem;
-    --fsc-gap: 1.25rem;
-    --fsc-content-width: 72rem;         /* only for the fallback container, not with wrap */
-    --fsc-content-pad: 1rem;
-    --fsc-button-bg: var(--fsc-accent);
-    --fsc-button-text: var(--fsc-accent-contrast);
-    --fsc-button-radius: 999px;
-    --fsc-embed-ratio: 16 / 9;          /* the video block */
-    --fsc-h2-size: 1.75rem;             /* block headings; --fsc-h3-size (1.3rem) for headings inside rich text */
-    --fsc-line-height: 1.6;             /* rich text inside columns, events and legal documents */
-    --fsc-form-width: 40rem;            /* the form block does not run across the whole content width */
-}
-```
-
-Layouts and tones (page builder v2): a block can carry `layout` and `tone`; the default views print `fsc-block--layout-<key>` and `fsc-block--tone-<key>`
-on the block root and style them. Four more variables: `--fsc-tone-soft-bg` (tinted panel, default 8% of the accent), `--fsc-tone-pad` (padding of a toned box),
-`--fsc-narrow-width` (42rem, richText `narrow`), `--fsc-small-width` (32rem, image `small`). A site view for a block type gets `$layout`, `$tone` and `$look`
-(class string for the root) but only a layout it declares in `content.block_layouts.<type>`; without the declaration the editor does not offer layouts for it.
-`examples/laravel` has a `/layouts-test` page (local only) with every type in every layout: check it at 390 and 1280 px.
-
-Layering: the inline block CSS is unlayered. It beats rules a Tailwind site writes inside `@layer` (preflight, `@layer components`, utility classes on the
-site's own views) and loses to unlayered ones. So a site rule that must override a block rule goes in plain CSS (not in an `@layer`), or sets the variable.
-The site's `@theme` tokens are usable in the variables (`--fsc-accent: var(--color-plum-600)`). Set `--fsc-text` and `--fsc-muted` to colours that read
-on the background the blocks sit on (a light panel on a dark page is the usual trap: the inherited text colour can be light).
-
-Order of work: (1) variables, (2) your own rules on the `fsc-*` classes (`.fsc-block--cta`, `.fsc-eventcard`, ...; any plain rule beats the zero
-specificity base), (3) your own Blade view for a block type, only when the markup itself must differ. The full list of classes is in
-`resources/assets/content.css` of the package.
 
 ## Als de module X aanstaat
 
@@ -764,19 +1228,18 @@ Which modules are on: `php artisan fsc:doctor --online` (line `Modules aan:`) or
 
 ### `site` (site standards) and `seo`
 
-Nothing beyond A5/A6: `<x-content::head />` and `<x-content::meta>` read them. Make sure `canonicalOrigin` in the SEO settings is the live https origin
-and the article path template matches your article route. Verify: `fsc:doctor --online` line `canonicalOrigin`; `curl -s https://<site>/ | grep -E
+Nothing to build: `<x-content::head />` (A5) reads them, and the sitemap, robots.txt and article URLs follow them (A6). Make sure `canonicalOrigin` in the SEO settings is the live https origin
+and the article path template is the URL scheme you want (the package serves articles on it). Verify: `fsc:doctor --online` line `canonicalOrigin`; `curl -s https://<site>/ | grep -E
 'og:title|rel="canonical"|application/ld\+json'`.
 
 ### `pages`
 
-The catch-all (A6) and `resources/views/page.blade.php`:
+Nothing to build: every Hub page opens at its path through the package's content route, in the layout of A5, the blocks inside `content.auto.wrap` (A6, A18).
+Only a page that is the site's own design (home, landing page, contact) gets a route of its own. Another look for Hub pages: publish `content-site-page`
+(`resources/views/vendor/content/site/page.blade.php`, "Overschrijven"); a template of your own renders the blocks with
 
 ```blade
-@extends('layouts.app')
-@section('content')
-    <x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" wrap="wrap" />
-@endsection
+<x-content::page-blocks :blocks="$page['blocks'] ?? []" :media="$page['media'] ?? null" wrap="wrap" />
 ```
 
 `wrap` is the class list of the site's content container (A18); the default block views are styled out of the box, no publish step.
@@ -856,7 +1319,8 @@ console shows no CSP errors; in the browser console of the frame `document.cooki
 
 ### `articles`
 
-`/blog` (list) and `/blog/{slug}` (detail), matching the SEO path template; add `url('/blog')` to the sitemap `extra`. Recipe: "Articles and categories"
+Nothing to build: the list (`/blog`), the detail (`/blog/{slug}`, the SEO `articlePathTemplate`) and the category lists (`/blog/categorie/{slug}`) come with the package and are in the
+sitemap. Another look: publish `content-site-article`, `content-site-articles` or `content-site-category` ("Overschrijven"). Recipe for your own markup: "Articles and categories"
 below. Verify: the article URL in `/sitemap.xml` opens; `<link rel="canonical">` on it is that URL.
 
 ### `media`
@@ -874,13 +1338,13 @@ A7. Nothing else.
 
 ### `analytics`
 
-A5 (`<x-content::analytics />`), A10 (banner), A11 (privacy sentence). Webshop and appointments also fire conversion events (sections below).
+A5 (`<x-content::scripts />` prints the trackers), A10 (banner), A11 (privacy sentence). Webshop and appointments also fire conversion events (sections below).
 Full checklist: "Analytics" in the recipes. Verify: `curl -s https://<site>/ | grep -E '_fsc/a/(fsc|fsa|script)\.js'` and in the browser
 network tab `POST /_fsc/a/api/send` (Umami) or `POST /_fsc/a/e` (native) answers 200/202 on a page view.
 
 ### `errors`
 
-A5 (`<x-content::errors />`); the server token needs scope `errors:read`; the image passes the Git SHA as `FSS_RELEASE`. Verify: `curl -s
+A5 (`<x-content::head />` prints the reporter); the server token needs scope `errors:read`; the image passes the Git SHA as `FSS_RELEASE`. Verify: `curl -s
 https://<site>/_fsc/e/reporter.js | head -c 80` returns JavaScript. Recipe: "Error monitoring".
 
 ### `privacy`
@@ -892,7 +1356,7 @@ Hub's texts.
 
 ### `legal`
 
-A11 routes for each document kind in force (`$content->legal->list()` lists them). At checkout or registration record acceptance with
+A11: the package serves each document kind in force on its path (`content.auto.legal_paths`; `$content->legal->list()` lists the kinds). Never hard-code a legal text. At checkout or registration record acceptance with
 `$content->legal->accept([...])`. Verify: each legal URL answers 200 and shows the current version.
 
 ### `search`
@@ -936,6 +1400,14 @@ Product list and detail, cart, checkout and a thank-you page (README "Webshop": 
 Optional "Misschien ook interessant": `$content->products->recommendedProducts($pid, 4)` ("Recommended products"). The page builder block
 `productList` links to `content.links.product` or the Hub's product path: keep that route working. Verify: a test order in a test
 project reaches the payment provider's test checkout; the thank-you page fires `purchase` once.
+
+**Choosing a payment method (optional).** `$content->payments->methods()` returns `[{id, label}]`: exactly what a start would accept now (the provider is
+not named; not cached). Pass the source as second argument when you know it (`methods([], 'order')`, also `invoice`, `appointment`, `form_submission`,
+`event_registration`): a project can route each source to another provider. Show them only when the owner wants the buyer to choose on the site, then pass the chosen
+`id` as the last argument: `payments->startForOrder($order, [], $method)` or `payments->start($input, [], $method)`. Without it the provider shows its
+own method page, so do nothing unless asked. An id that is not offered throws a `ContentException` with `errorCode()` `payment_method_unavailable` (HTTP 409, nothing created): reload
+`methods()` and let the buyer choose again; never hard-code ids. `payments->list([...])` lists all payments of the project over every source (filters
+`status`, `subject`, `view`, `from`, `to`, `q`, `page`, `limit`; never names the payer), for server-side overviews only. Needs a Hub that serves these routes.
 
 ### `appointments`
 
@@ -1066,12 +1538,81 @@ first). Content can only exist in those languages (the Hub answers `422` otherwi
 - `<x-content::head :page="$page" />` prints hreflang (self, the published translations in enabled languages, `x-default`) only on a
   multilingual site and only when there are two or more versions. The automatic `sitemap.xml` leaves out entries in a language that is not enabled.
 - Form texts follow the language of the Hub page being rendered (also `en`), see `FSC_FORMS_LOCALE`.
+- **Content language of the request.** `Content::setLocale('en')` / `Content::locale()` (`ContentClient::setLocale()`, `locale()`, `withLocale()` for a copy);
+  `PathResolver` sets it on every page request. Once the project has two or more enabled languages, the reads of the cookie banner (`getConsentConfig()`), the SEO
+  settings (`getSeo()`) and forms (`getForm()`) ask the Hub for that language by themselves (`?locale=`); `['locale' => 'nl']` in the call options overrides it. On a single-language
+  project nothing is sent, so requests and cache keys are the ones of a site without this feature. A Hub older than this feature ignores the parameter. On your own routes (no
+  `PathResolver`) call `Content::setLocale($locale)` once per request. PHP-FPM keeps it per request; under Octane set it on every request.
+- `<x-content::form>` shows `optionLabels` (the Hub's labels of a select's options, same order) as the visible text and keeps `options` as the submitted value; without `optionLabels` the
+  options are shown. On a multilingual project the form carries the language of its page in a hidden field, so the submit (a separate request) answers in it too.
+- The banner prints the Hub's resolved texts; its own strings (`resources/lang/{nl,en}/content.php`, `__('content::content.consent.<key>')`) fill in only what the Hub does not send (category
+  names, "altijd aan", fallbacks). Override them with `php artisan vendor:publish --tag=content-lang` (`lang/vendor/content`).
+- **The visitor's language in the modules** (batch 2). With the same rule as above (two or more enabled languages, the language is enabled, `['locale' => 'en']` in the call options wins),
+  the reads `events->list()` / `events->get()`, `appointments->services()` / `service()` / `bookingPageUrl()` and `newsletter->lists->list()` / `get()` send `?locale=` themselves: texts come
+  in that language (with a per-field fallback in the Hub) and every event, service and list has `locale` and `availableLocales`. The writes `events->register()`, `appointments->book()`,
+  `newsletter->subscribe()`, `members->register()` and `tickets->create()` put `locale` in the body (an own `locale` in the input wins, then `['locale' => ...]` in the options, then the
+  client's language); the Hub stores it and writes every later mail to that visitor in it (confirmation, reminder, reset, ticket reply). Nothing is added on a single-language project, so
+  those requests are byte-identical to before. `Content::urls()->visitorLink($hubUrl, $locale)` adds `lang=<locale>` to a link to a Hub hosted visitor page (booking page, event registration,
+  ticket page, newsletter and member pages) for a non-default enabled language; the page blocks do it for you (`registrationUrl`, `bookingPageUrl`), and `->localize($path, $locale)` gives a
+  site path its locale prefix. On your own routes call `Content::setLocale($locale)` first, and for a form that posts to your own route carry the language in a hidden field and call
+  `Content::withLocale($posted)` after checking it against `Content::enabledLocales()` (the `newsletterSignup` block and its route do this with `_fsc_locale`).
+- **Events in the site's own pages.** `content.links.event` may hold `{locale}` (`/{locale}/agenda/{slug}`, the same shape as the Hub's event `pathTemplate`, so the sitemap and your links
+  agree): the resolver then takes the language from the path, reads the event in it and answers `Resolved::$locale`. Without `{locale}` an event under a locale prefix (`/en/agenda/x`) is
+  read in that language too, and `Content::urls()->event($event, 'en')` builds `/en/agenda/x`. `<x-content::head />` prints hreflang on an event page from the event's `availableLocales`
+  (default language plus every enabled language in which all its texts are translated; two or more, multilingual sites with `content.links.event` only).
 
 With your own routes: a route prefix per enabled language, `['locale' => ...]` on reads, `localePrefix` in `Sitemap::response()`, and hreflang via
 `<x-content::head :page="$page" />` or yourself from the page's `translations` (`[{ id, locale, slug, status }]`), building every URL with
 `Content::urls()->page($t)` so prefixes agree with the sitemap.
 
 Verify: each language version links to the others and to itself.
+
+### Meertalige teksten (short texts the Hub translates)
+
+On a multilingual project (two or more enabled languages) the Hub keeps the short texts of things that exist once, such as a form, an event, a shipping
+method or the cookie banner, in the default language plus a translation per other language (the `i18n` overlay; the customer edits it in the portal).
+You never read `i18n` yourself: ask for a language and the Hub answers the text in it. Build the pages in "Meertalige site" above first; this section
+is what is left for the texts.
+
+- **What the Hub translates**: the cookie banner texts; the SEO defaults (site name, title template, default description); forms (success message, field
+  labels, the labels of select options, the payment description); events and ticket types; appointment services and the booking page title and intro; newsletter
+  lists; shipping methods (and the old shipping rates of the `orders` config); discounts (label and description); product categories; the payment
+  description; FAQ categories; the alt text of media; the chatbot's name and greeting; the footer of the mail layout. Not translated, one value for every
+  language: names of people and resources, prices, countries, codes, slugs (one slug per event and product category, the language is in the URL prefix), internal
+  names. Articles, pages and products are separate records per language (translations), see "Meertalige site"; FAQ items, legal documents, chatbot knowledge, mail
+  templates and personalisation variants are a record per language too. Out of scope and always one language: invoice PDFs, ticket conversations, newsletter
+  campaigns (one language per campaign), business data in the SEO settings.
+- **The rule for reads.** Every read of such a thing takes `?locale=`, and the answer has `locale` (the language that was applied) and `availableLocales` (the
+  languages in which every text of it is translated). A text without a translation falls back per field (own text, shipped default text, default language), so
+  a label is never empty. The SDK sends `locale` by itself with the rule of "Meertalige site": the call's own `['locale' => 'en']` wins, else the client's content
+  language (`Content::setLocale()`), only on a project with two or more enabled languages and only an enabled language. On a single-language project, or without a
+  content language, nothing is added: the request and its cache key are exactly what they were.
+- **`Content::setLocale($locale)` once per request.** The SDK's own pages do it (`PathResolver`). On your own routes you do it: at the top of the route or in a
+  middleware, with the language of the route prefix (`app()->setLocale()` is Laravel's own locale and does not tell the SDK). Without it every text comes in the default
+  language, whatever page the visitor is on; `php artisan fsc:doctor` (online) warns with `LET OP` when the project is multilingual and the site never sets a content
+  language. PHP-FPM keeps it per request; under Octane set it on every request. For a form that posts to your own route carry the language in a hidden field and call
+  `Content::withLocale($posted)` after checking it against `Content::enabledLocales()`.
+- **What reads and writes carry it automatically** (all without any option): the cookie banner, SEO settings and forms (`getConsentConfig()`, `getSeo()`, `getForm()`);
+  events, appointment services, newsletter lists and the booking page; `cart->shippingOptions()` (`label` and `description` of every option);
+  `cart->applyCode()` (the discount validation: `locale` in the body, the `label` of the discount and of the shipping method come back in it); `products->categories()`
+  (`name` and `description` of every category, subcategories too); `chat->config()` and `chat->open()` (the bot's `name` and `greeting` and the language of the conversation).
+  The writes `events->register()`, `appointments->book()`, `newsletter->subscribe()`, `members->register()`, `tickets->create()` and the form submit store the language on
+  the record, and the Hub writes every later mail to that visitor in it. An own `locale` in the input wins, then `['locale' => ...]` in the options, then the client's language.
+  `orders->place()` does the same: an order keeps the labels of its shipping method and discount in the language of the order and its mails speak it.
+- **Option labels of a select.** A form with translated options answers `options` (the values that are submitted, never translated) and `optionLabels` (the visible
+  texts, same order). `<x-content::form>` shows `optionLabels` and submits `options`; in your own markup do the same: `value="{{ $option }}"` and the label as text. Never
+  submit a label: the Hub refuses it (`400`), and the notification mail to the owner keeps the default-language value so the owner reads one language.
+- **`?lang=` on the Hub's own visitor pages.** The pages the Hub hosts (booking page, event registration, ticket page, newsletter and member pages) speak the visitor's
+  language: `?lang=` first, then the language stored on the record of a token page, then `Accept-Language` (matched against the enabled languages), then the project
+  default. `Content::urls()->visitorLink($hubUrl, $locale)` adds `lang=` for a non-default enabled language; the page blocks do it for you. A link you build yourself to
+  such a page goes through it as well.
+- **Events and the sitemap (`pathTemplate`).** The Hub's `events` module config has a `pathTemplate` (set by FullStack Studio, not by the site) with an optional
+  `{locale}`: `/{locale}/agenda/{slug}`. With `{locale}` the Hub sitemap has one entry per language in which the event is fully translated (`availableLocales`: title, summary,
+  description and location), each with the other languages as `alternates`; without it one entry in the default language. Set `content.links.event` to the same shape,
+  so the links on your site and the sitemap agree (`PathResolver` takes the language from the path and `<x-content::head />` prints hreflang from `availableLocales`).
+  Without `{locale}` an event under a locale prefix is read in that language too.
+- **Verify.** `?locale=en` on a read gives `locale: "en"` and English texts; the page of an English visitor shows the banner, the form (labels and options) and the
+  confirmation in English; `fsc:doctor --online` shows no `LET OP` about the content language.
 
 ## Controleer je site
 
@@ -1087,10 +1628,12 @@ Checks the "Altijd verplicht" items it can see from the app and prints one Dutch
 | `--online` | also call the Hub once: token valid, project name, `Modules aan: ...`, `canonicalOrigin`, and with `members` on: `verifyUrl`/`resetUrl` set and landing on an own route; the admin panel of the site (`adminPanel` in the Hub vs `Content::adminSso()`) |
 | `--strict` | exit 1 on `LET OP` too |
 
-It checks: env keys and token type, `FSC_API_URL` https, `SESSION_DRIVER` not cookie, `APP_URL` https and `URL::forceScheme('https')` (FOUT in
-production), routes `/sitemap.xml`, `/robots.txt`, `/api/health` (200 `{"ok":true}`), the webhook and form routes, the catch-all, `RedirectMiddleware`
-first in the web group, `trustProxies`, every layout with `</head>` (outside `errors/` and mail views) has the five components in the right place, a
-cookie banner (`fsc:consent`), `errors/404` and `errors/503`, no `fullUrl()` in views, no `public/robots.txt`/`public/sitemap.xml`, `.env` in
+It checks: env keys and token type, `FSC_API_URL` https, `SESSION_DRIVER` not cookie, `APP_URL` https, the section "Automatisch" (per feature `OK ... automatisch (SDK)`,
+`INFO ... eigen route wint` or `INFO ... uit`; `FOUT` when a feature is neither automatic nor built by hand, or when `/` still renders the Laravel `welcome` view; `LET OP` for two cookie
+banners), the sitemap (with `--online` its URL count through the app's kernel: no URL while `robotsIndex` is on is a `FOUT`, while it is off an `INFO`), `/api/health` (200 `{"ok":true}`), the webhook route (an `INFO` while there is no secret, a `FOUT`
+when `FSC_WEBHOOK_ENABLED=false` turns it off with a secret set) and the form route, `RedirectMiddleware` first in the web group, `trustProxies`, `URL::forceScheme('https')` (FOUT in
+production, unless the SDK applies it), every layout with `</head>` (outside `errors/` and mail views) has `head` and `scripts` (or the old five components) in the right place, the layout
+named in `content.auto.layout` exists and has the configured `@yield`, `LET OP` when `content.auto.wrap` is empty and the layout does not use `fsc-wrap`, a cookie banner, `errors/404` and `errors/503`, no `fullUrl()` in views, no `public/robots.txt`/`public/sitemap.xml`, `.env` in
 `.gitignore`, no `fsc_srv_`/`fsc_whsec_` in `resources/`, `public/` or the views, and that `config:cache` will work. For the page builder blocks
 (0.28): the newsletter route (`OK`, `INFO` when switched off), `LET OP` for a `Content-Security-Policy` in the site's PHP code (`app/`,
 `bootstrap/app.php`, `routes/`, `config/`) without `siteCspMerge()`/`siteCsp()`, `LET OP` for a CSP middleware appended to the global stack
@@ -1130,23 +1673,24 @@ errors, no 502), then once to a Hub form whose recipients you checked (A9).
 | Mistake | Symptom | Fix |
 |---|---|---|
 | `SESSION_DRIVER=cookie` | 502 "upstream sent too big header" on a form error | `file` (A4) |
-| No `URL::forceScheme('https')` behind the proxy | form hangs on "versturen"; `Location: http://` | A4 |
-| `public/robots.txt` left in place | robots.txt ignores the Hub (a test site gets indexed) | delete it (A6) |
-| Catch-all not last | own routes 404 or show a Hub page | move it to the end (A6) |
+| `FSC_AUTO_PLATFORM=false` (or an app that never forces https) behind the proxy | form hangs on "versturen"; `Location: http://` | A4 |
+| `public/robots.txt` left in place | robots.txt ignores the Hub (a test site gets indexed) | delete it (A6); `content:install` removes the skeleton one |
+| A catch-all of your own (`Route::get('/{path}')`) that is not last, or built for what the package serves | own routes 404 or show a Hub page | delete it (A6), or move it to the end |
 | Module `members` on without `verifyUrl`/`resetUrl` in the Hub | every sign-up refused (409), "forgot password" fails | set both links ("members") |
 | `adminPanel` set in the Hub without `Content::adminSso()` on the site | the portal's panel link ends in a 404 | register the handler ("Own admin panel of the site") |
 | `request()->fullUrl()` in canonical/og:url | `?fscn=` and utm values in canonical and shares | build from the path (A5) |
-| Layout without `<x-content::head />` | no favicon, verification or owner code; dev panel missing | A5 |
-| No cookie banner | heatmaps, replay and owner's marketing code never run | A10 |
+| Layout without `<x-content::head />` or `<x-content::scripts />` | no meta, favicon, verification, owner code, banner or analytics | A5 |
+| No cookie banner (`FSC_AUTO_CONSENT=false` without an own one, or no `<x-content::scripts />`) | heatmaps, replay and owner's marketing code never run | A10 |
 | Secrets in `.env` committed or baked into the image | leaked token | runtime env only, rotate in the Hub (A2) |
 | `env()` outside config files | empty values after `config:cache` | `config()` (A2) |
 | 503 page extends the layout | 503 takes the Hub's timeouts again | standalone page (A12) |
 | SMTP or mail code in the site | double mails, spam, leaked credentials | the Hub mails (A9) |
 | Own redirect drops the query string | campaigns lost | keep `$request->getQueryString()` (A7) |
+| A legal text typed into the repo | an outdated privacy statement or terms | only the Hub's legal module (A11) |
 | Test submission to the customer's address | the customer gets test mail | recipients to your own address first (A9) |
 | `Http::fake()` in tests | real network calls | fake `Transport` ("Testing") |
 | `X-Frame-Options` in `docker/nginx.conf` | the portal preview stays empty | set it in PHP only (A13, A17) |
-| Cookie banner not hidden under `html[data-fsc-preview]` | the preview shows a consent prompt over the page | A10 |
+| Own cookie banner not hidden under `html[data-fsc-preview]` | the preview shows a consent prompt over the page | A10 handmatig |
 
 ## Cookiebanner: the consent contract
 
@@ -1187,7 +1731,7 @@ It also has webshop, members, appointments, tickets, invoices, newsletter, chat,
 ```json
 {
     "repositories": [{ "type": "vcs", "url": "https://github.com/fullstackstudio-org/content-sdk-php" }],
-    "require": { "fullstackstudio/content": "^0.22" }
+    "require": { "fullstackstudio/content": "^0.32" }
 }
 ```
 
@@ -1195,7 +1739,8 @@ The repository is public (no token or SSH key needed). Once the package is on Pa
 enough and the `repositories` entry can go. The service provider and the `Content` facade are auto-discovered.
 
 ```bash
-php artisan vendor:publish --tag=content-config   # optional: config/content.php
+php artisan content:install                       # a fresh app: layout, theme variables, env keys, config/content.php, AGENTS.md pointer (A1); --docker for the image files
+php artisan vendor:publish --tag=content-config   # optional: the full config/content.php
 php artisan vendor:publish --tag=content-assets   # optional: public/vendor/content/content.css (the fsc-* classes; the blocks print their own inline copy, see A18)
 php artisan vendor:publish --tag=content-views    # optional: copy the Blade views to resources/views/vendor/content
 php artisan fsc:agents                            # writes the short pointer block to AGENTS.md (and @AGENTS.md to an existing CLAUDE.md)
@@ -1209,11 +1754,14 @@ php artisan fsc:doctor                            # checks the "Altijd verplicht
 | `FSC_SERVER_TOKEN` | none | Server token `fsc_srv_...`. Required. |
 | `FSC_API_URL` | `https://hub.fullstackstudio.nl` | Must be https (http only for localhost). |
 | `FSC_WEBHOOK_SECRET` | none | Secret `fsc_whsec_...` of the webhook created in Content (shown once). |
-| `FSC_WEBHOOK_ENABLED` | `false` | Registers `POST content/webhook` (route name `content.webhook`). |
+| `FSC_WEBHOOK_ENABLED` | on when `FSC_WEBHOOK_SECRET` is set | Registers `POST content/webhook` (route name `content.webhook`); `false` switches it off even with a secret, `true` registers it without one. |
 | `FSC_WEBHOOK_PATH` / `FSC_WEBHOOK_TOLERANCE` | `content/webhook` / `300` | Path / allowed clock skew in seconds. |
+| `FSC_AUTO` / `FSC_AUTO_PAGES` / `_ARTICLES` / `_LEGAL` / `_SITEMAP` / `_ROBOTS` / `_HEALTH` / `_REDIRECTS` / `_ERRORS` / `_PLATFORM` / `_CONSENT` / `_VISITOR_PAGES` | `true` | The automatic layer ("Ingebouwd"): master switch and one per feature. |
+| `FSC_AUTO_TRAILING_SLASH` | `false` | Page URLs end in `/` (301 from the form without), for rebuilt sites with slashed URLs. |
+| `FSC_AUTO_LAYOUT` / `FSC_AUTO_WRAP` | none | Layout view of the default site views (else the package's own) / classes of the content container (A5, Ontwerp). |
 | `FSC_FORMS_ENABLED` | `true` | Registers `POST content/forms/{key}` (route name `content.form`), needed by `<x-content::form>`. |
 | `FSC_FORMS_PATH` / `FSC_FORMS_LOCALE` | `content/forms` / app locale | Form route path / `nl` or `en` labels. |
-| `FSC_IP_HEADER` | `cf-connecting-ip` | Header holding the visitor's IP behind your proxy (`content.forms.ip_header`). Only a header your proxy overwrites. |
+| `FSC_IP_HEADER` | `cf-connecting-ip` | Header holding the visitor's IP behind your proxy (`content.forms.ip_header`). Only a header your proxy overwrites; only read from a trusted proxy (`TrustProxies`). |
 | `FSC_PRECONNECT` | `true` | Adds `Link: <Hub origin>; rel=preconnect` to successful HTML pages (images and files load directly from the Hub). |
 | `FSC_VERSION_HEADER` | `true` | Adds `X-FSC-SDK: <version>` to successful HTML pages (the SDK version only). |
 | `FSC_CACHE_ENABLED` / `FSC_CACHE_STORE` / `FSC_CACHE_TTL` | `true` / default store / `3600` | Read cache on/off, Laravel cache store, safety-net TTL in seconds. |
@@ -1251,7 +1799,7 @@ A server token reads **drafts**. A public page must never show unpublished conte
 
 ## Recipes
 
-### Error handling (use in every controller)
+### Error handling (in a controller of your own)
 
 ```php
 try {
@@ -1267,9 +1815,9 @@ try {
 `invalid_response`, `invalid_config`), `requestId()` (quote it to support), `retryAfter()` (seconds, on 429), `isNotFound()`, `isRateLimited()`.
 Branch on `errorCode()`/`status()`, never on the message.
 
-### Pages by path: catch-all route, 404, SEO
+### Pages by path: your own markup, 404, SEO
 
-Route, controller and error handling: A6 and A3 above. In the views:
+The package serves Hub pages by itself (A6, A3). This is for a view of your own that shows a page (a designed page or a published `content-site-page` view). In the views:
 
 ```blade
 {{-- layout <head> --}}
@@ -1299,7 +1847,9 @@ $tree = $this->content->listCategories();                  // tree with children
 <x-content::article-body :html="$article['bodyHtml'] ?? null" />
 ```
 
-### SEO, sitemap.xml, robots
+### SEO, sitemap.xml, robots (handmatig: the package serves both)
+
+The package serves `/sitemap.xml` and `/robots.txt` itself (A6). This is the helper for a site that builds them itself (`FSC_AUTO_SITEMAP=false`, or an own route that wins):
 
 ```php
 use FullStackStudio\Content\Laravel\Sitemap;
@@ -1377,10 +1927,10 @@ above the fold. Plain URLs: `$content->mediaUrl($id)`, `$content->assetUrl($path
 
 ### Blade components (namespace `content::`)
 
-`meta`, `head` and `body-end` (see A5), `analytics` (see Analytics), `errors` (see Error monitoring), `article-body` (prints `bodyHtml` unescaped: safe only for HTML from Content, which sanitizes on save; never pass other HTML), `page-blocks`,
+`head` and `scripts` (the layout, A5), `meta`, `body-end`, `analytics` (see Analytics), `errors` (see Error monitoring), `article-body` (prints `bodyHtml` unescaped: safe only for HTML from Content, which sanitizes on save; never pass other HTML), `page-blocks`,
 `image`, `form`, `address-field` (see Address autocomplete), `begin-checkout`, `appointment-booked`, `purchase` (see "Conversion events"). Override a block type with your own view: `:views="['articleList' => 'blocks.articles']"` or `config('content.blocks')`; your view receives
-`$block`, `$index`, `$baseUrl`, `$resolve($mediaId)`. The `articleList` block only says what to show: fetch the articles in your view. There is no cookie banner
-component (needs JS): build one on `getConsentConfig()` / `recordConsent()` (A10, "Cookiebanner: the consent contract").
+`$block`, `$index`, `$baseUrl`, `$resolve($mediaId)`. The `articleList` block only says what to show: fetch the articles in your view. The cookie banner is part of `scripts` (A10); an own
+banner is built on `getConsentConfig()` / `recordConsent()` ("Cookiebanner: the consent contract").
 
 ### Analytics (module `analytics`, Umami and/or the Hub's native engine): pageviews, events, heatmaps, session replay, campaign attribution
 
@@ -1774,7 +2324,7 @@ Reads are cached under tags (`content:articles`, `content:article:<slug>`, `cont
 cache store (default TTL 3600 s as safety net). Writes and `submitForm` are never cached. For "immediate" updates:
 
 1. In Content create a webhook to `https://<your-site>/content/webhook`; put its secret in `FSC_WEBHOOK_SECRET`.
-2. Set `FSC_WEBHOOK_ENABLED=true` (or call `Content::routes()` in a routes file). The route verifies the signature against the raw body, invalidates the tags,
+2. That is all: the route registers itself once the secret is set (`FSC_WEBHOOK_ENABLED=false` switches it off; `Content::routes()` registers it in a routes file of your own). The route verifies the signature against the raw body, invalidates the tags,
    dispatches `FullStackStudio\Content\Laravel\Events\ContentWebhookReceived` (`->event`, `->tags`) and answers 200 (401 bad signature, 500 secret missing).
    It uses the `api` middleware group (no CSRF). If you register it in `web`, exempt it: `$middleware->validateCsrfTokens(except: ['content/webhook'])`.
 
@@ -1784,7 +2334,7 @@ reaches: use a shared store (`FSC_CACHE_STORE=redis`) or accept the TTL.
 ### Other modules (brief; what to build per module: "Als de module X aanstaat")
 
 Properties on the client, inputs/outputs plain arrays, call options last: `products`, `cart`, `orders`, `payments`, `discounts`, `shipping`
-(webshop: price with `cart->applyCode`, then `orders->place`, then `payments->startForOrder` and redirect to `payment.checkoutUrl`; pass `expectedTotalCents`; keep `accessToken` out of URLs),
+(webshop: price with `cart->applyCode`, then `orders->place`, then `payments->startForOrder` and redirect to `payment.checkoutUrl`; pass `expectedTotalCents`; keep `accessToken` out of URLs; optional method choice via `payments->methods()` and the `$method` argument),
 `members` (login incl. two-factor; keep the session token in an httpOnly cookie), `appointments`, `tickets` (uploads via `Http\UploadFile`), `customers`, `invoices`, `newsletter`
 (`subscribe`/`confirm`/`unsubscribe`), `returns`, `reviews`, `downloads`, `events`, `faq`, `legal`, `chat` (store the conversation token), `admin` (write routes; server token + scopes).
 Details and examples: README sections "Modules", "Webshop", "Members", "Chat", "Files and uploads".
@@ -1796,7 +2346,7 @@ project and hands the DSNs to the site via `GET /api/v1/project/errors` (server 
 
 - **Backend**: on by default. Every exception Laravel reports (your `dontReport`/`report()` rules apply) goes to GlitchTip after the response. Nothing to
   register. If the site still has its own `sentry/sentry-laravel` with a DSN (`sentry.dsn`), the SDK stays quiet: remove that package/DSN when switching.
-- **Browser**: put `<x-content::errors />` in the `<head>` of the layout (add `nonce="{{ $nonce }}"` if your CSP uses nonces). It renders a JSON config block and
+- **Browser**: `<x-content::head />` in the `<head>` of the layout prints it (the old `<x-content::errors />` does the same; both take `nonce`). It renders a JSON config block and
   `<script src="/_fsc/e/reporter.js" defer>` from your own domain, and the reporter posts to the first-party tunnel `POST /_fsc/e/envelope` on your own
   domain, which forwards server-side. **CSP needs nothing extra** (`script-src 'self'`, `connect-src 'self'` are enough) and ad blockers do not block it.
 - Never in `local`/`testing`. The release is the full Git SHA from the image build (`FSS_RELEASE`, else `APP_BUILD_SHA`, else `SENTRY_RELEASE`).

@@ -9,6 +9,7 @@ use FullStackStudio\Content\ContentClient;
 use FullStackStudio\Content\Http\Request as HubRequest;
 use FullStackStudio\Content\Http\Response as HubResponse;
 use FullStackStudio\Content\Http\Transport;
+use FullStackStudio\Content\Laravel\Auto\Auto;
 use FullStackStudio\Content\Laravel\Auto\AutoRoutes;
 use FullStackStudio\Content\Laravel\Site\HealthController;
 use FullStackStudio\Content\Laravel\Site\SiteController;
@@ -182,6 +183,7 @@ final class AutoRoutesTest extends LaravelTestCase
         self::assertNotNull($page);
         self::assertSame('{fscPath}', $page->uri());
         self::assertSame(['GET', 'HEAD'], $page->methods());
+        // The default is the `web` group, as for a route of the site (backward compatible); cookie free is the opt-in `stateless` preset.
         self::assertSame(['web'], $page->gatherMiddleware());
         self::assertSame(['fscPath' => '.*'], $page->wheres);
         self::assertTrue($page->isFallback);
@@ -204,13 +206,27 @@ final class AutoRoutesTest extends LaravelTestCase
         self::assertSame([], $this->hub->requests);
     }
 
-    public function testTheContentRouteServesEveryPathThroughTheWebGroup(): void
+    public function testTheStatelessPresetUsesTheRedirectLookupAndTheLazySession(): void
     {
+        $this->site(null, ['middleware' => 'stateless', 'redirects' => true]);
+
+        self::assertSame([\FullStackStudio\Content\Laravel\RedirectMiddleware::class, \FullStackStudio\Content\Laravel\Site\LazySession::class], $this->named(AutoRoutes::PAGE)->gatherMiddleware());
+
+        $this->site(null, ['middleware' => ['stateless'], 'redirects' => false]);
+
+        self::assertSame([\FullStackStudio\Content\Laravel\Site\LazySession::class], $this->named(AutoRoutes::PAGE)->gatherMiddleware());
+    }
+
+    public function testTheStatelessContentRouteServesEveryPathWithoutACookie(): void
+    {
+        $this->site(null, ['middleware' => 'stateless']);
+
         $this->get('/')->assertOk()->assertSeeText('auto:');
         self::assertSame('auto:', $this->get('/')->getContent());
         self::assertSame('auto:over-ons', $this->get('/over-ons')->getContent());
         self::assertSame('auto:blog/2026/een-artikel', $this->get('/blog/2026/een-artikel')->getContent());
-        $this->get('/over-ons')->assertCookie((string) config('session.cookie'));
+        $this->get('/over-ons')->assertCookieMissing((string) config('session.cookie'));
+        self::assertSame([], $this->get('/over-ons')->headers->getCookies());
     }
 
     public function testASiteRouteWithTheSameUriWins(): void
@@ -244,10 +260,58 @@ final class AutoRoutesTest extends LaravelTestCase
         self::assertSame('site:', $this->get('/')->getContent());
         self::assertSame('site:over-ons', $this->get('/over-ons')->getContent());
         self::assertSame('site:a/b', $this->get('/a/b')->getContent());
-        // The utility routes were registered (no identical URI), but the catch-all came first, so it answers them too: the site's order wins.
+        // `sitemap.xml` and `robots.txt` are registered early like `api/health`: a root catch-all does not swallow them.
         self::assertNotNull($this->named(AutoRoutes::SITEMAP));
-        self::assertSame('site:sitemap.xml', $this->get('/sitemap.xml')->getContent());
+        self::assertSame(['by' => 'sdk', 'uri' => 'sitemap.xml', 'action' => \FullStackStudio\Content\Laravel\Site\SitemapController::class], AutoRoutes::owner('GET', '/sitemap.xml'));
+        self::assertSame('sdk', AutoRoutes::owner('GET', '/robots.txt')['by']);
         self::assertSame(['by' => 'site', 'uri' => '{path}', 'action' => AutoRoutesTestSite::class], AutoRoutes::owner('GET', '/over-ons'));
+    }
+
+    public function testHealthAndLegalPathsWinOverASiteRootCatchAll(): void
+    {
+        $this->site(static function (Router $router): void {
+            // As a site's `routes/web.php` does: one catch-all for every path, registered after the package's own boot.
+            $router->middleware('web')->get('/{path}', AutoRoutesTestSite::class)->where('path', '.*');
+        });
+
+        self::assertSame('{"ok":true}', $this->get('/api/health')->getContent());
+        self::assertSame(['by' => 'sdk', 'uri' => 'api/health', 'action' => HealthController::class], AutoRoutes::owner('GET', '/api/health'));
+
+        foreach (Auto::legalPaths() as $path => $kind) {
+            $trimmed = trim($path, '/');
+            self::assertSame('auto:' . $trimmed, $this->get('/' . $trimmed)->getContent(), $path);
+            self::assertSame('auto:' . $trimmed, $this->get('/' . $trimmed . '/')->getContent(), $path . ' with a trailing slash');
+            self::assertSame('sdk', AutoRoutes::owner('GET', '/' . $trimmed)['by'], $path);
+            self::assertNotNull($this->named(AutoRoutes::LEGAL . $trimmed), $path);
+        }
+
+        // Everything else is still the site's.
+        self::assertSame('site:over-ons', $this->get('/over-ons')->getContent());
+        self::assertSame('site:', $this->get('/')->getContent());
+    }
+
+    public function testASiteRouteForALegalPathReplacesTheEarlyOne(): void
+    {
+        $path = trim((string) array_key_first(Auto::legalPaths()), '/');
+        $this->site(static function (Router $router) use ($path): void {
+            $router->middleware('web')->get('/' . $path, AutoRoutesTestSite::class);
+            $router->middleware('web')->get('/{path}', AutoRoutesTestSite::class)->where('path', '.*');
+        });
+
+        self::assertSame('site:' . $path, $this->get('/' . $path)->getContent());
+        self::assertNull($this->named(AutoRoutes::LEGAL . $path));
+        self::assertSame('site', AutoRoutes::owner('GET', '/' . $path)['by']);
+    }
+
+    public function testLegalAndHealthRoutesFollowTheirSwitches(): void
+    {
+        $this->site(static function (Router $router): void {
+            $router->middleware('web')->get('/{path}', AutoRoutesTestSite::class)->where('path', '.*');
+        }, ['legal' => false, 'health' => false]);
+
+        self::assertSame('site:api/health', $this->get('/api/health')->getContent());
+        self::assertSame('site:privacy', $this->get('/privacy')->getContent());
+        self::assertNull($this->named(AutoRoutes::HEALTH));
     }
 
     public function testASiteFallbackWinsOverTheContentRoute(): void
@@ -341,7 +405,7 @@ final class AutoRoutesTest extends LaravelTestCase
         }
     }
 
-    public function testWithPagesOffTheContentRouteStillRunsTheWebGroup(): void
+    public function testWithPagesOffTheContentRouteStillRunsTheContentMiddleware(): void
     {
         $this->site(null, ['pages' => false]);
 
@@ -349,9 +413,9 @@ final class AutoRoutesTest extends LaravelTestCase
         self::assertNotNull($page);
         self::assertSame(['web'], $page->gatherMiddleware());
 
-        // The real (placeholder) controller answers 404 after the group ran.
+        // The real (placeholder) controller answers 404 after the middleware ran.
         $this->app->forgetInstance(SiteController::class);
-        $this->get('/over-ons')->assertNotFound()->assertCookie((string) config('session.cookie'));
+        $this->get('/over-ons')->assertNotFound();
     }
 
     public function testTheMasterSwitchRemovesEveryAutomaticRoute(): void
@@ -472,7 +536,8 @@ final class AutoRoutesTestProbe
 
     public function __invoke(Request $request): string
     {
-        $text = 'auto:' . $request->route('fscPath');
+        // The legal routes have no path parameter: the path info is what the real controller reads.
+        $text = 'auto:' . ($request->route('fscPath') ?? trim($request->path(), '/'));
 
         return $this->html ? '<!doctype html><html><head></head><body>' . $text . '</body></html>' : $text;
     }

@@ -66,6 +66,8 @@ final class Doctor
         $this->section(fn () => $this->checkLayouts());
         $this->section(fn () => $this->checkResponseHeaders());
         $this->section(fn () => $this->checkPreview());
+        $this->section(fn () => $this->checkPageBuilderCanvas());
+        $this->section(fn () => $this->checkPageBuilderLayouts());
         $this->section(fn () => $this->checkAdminSsoRoute());
         $this->section(fn () => $this->checkPageBuilderBlocks());
         $this->section(fn () => $this->checkPageBlocksWidth());
@@ -124,15 +126,14 @@ final class Doctor
             $this->add(self::OK, 'FSC_SERVER_TOKEN is gezet (servertoken)');
         }
 
-        if ($this->config('content.webhook.enabled')) {
-            $secret = (string) $this->config('content.webhook.secret');
-            if ($secret === '') {
-                $this->add(self::FAIL, 'FSC_WEBHOOK_SECRET ontbreekt', 'Maak in de Hub een webhook naar https://<site>/content/webhook en zet het geheim als runtime-env.');
-            } elseif (! str_starts_with($secret, 'fsc_whsec_')) {
-                $this->add(self::WARN, 'FSC_WEBHOOK_SECRET begint niet met fsc_whsec_', 'Controleer of dit het geheim van de webhook uit de Hub is.');
-            } else {
-                $this->add(self::OK, 'FSC_WEBHOOK_SECRET is gezet');
-            }
+        // The webhook route registers itself as soon as the secret is set, so a live site needs the secret whatever FSC_WEBHOOK_ENABLED says.
+        $secret = (string) $this->config('content.webhook.secret');
+        if ($secret === '') {
+            $this->add(self::FAIL, 'FSC_WEBHOOK_SECRET ontbreekt', 'Maak in de Hub een webhook naar https://<site>/content/webhook en zet het geheim als runtime-env; de route staat daarna vanzelf aan.');
+        } elseif (! str_starts_with($secret, 'fsc_whsec_')) {
+            $this->add(self::WARN, 'FSC_WEBHOOK_SECRET begint niet met fsc_whsec_', 'Controleer of dit het geheim van de webhook uit de Hub is.');
+        } else {
+            $this->add(self::OK, 'FSC_WEBHOOK_SECRET is gezet');
         }
 
         if ((string) $this->config('app.key') === '') {
@@ -528,15 +529,24 @@ final class Doctor
 
         if ($routes->getByName('content.webhook') !== null) {
             $this->add(self::OK, 'Webhookroute POST /' . trim((string) $this->config('content.webhook.path', 'content/webhook'), '/') . ' is geregistreerd');
+        } elseif ((string) $this->config('content.webhook.secret') === '') {
+            // Not a failure of the code: the route follows the secret. Without --skip-env the missing secret is the failure (see the environment lines).
+            $this->add(self::INFO, 'Webhookroute volgt zodra FSC_WEBHOOK_SECRET gezet is (automatisch)', 'Zonder webhook zie je wijzigingen in de Hub pas na de cache-TTL.');
         } else {
-            $this->add(self::FAIL, 'Webhookroute ontbreekt', 'Zet FSC_WEBHOOK_ENABLED=true (of roep Content::routes() aan), anders zie je wijzigingen pas na de cache-TTL.');
+            $this->add(self::FAIL, 'Webhookroute ontbreekt', 'FSC_WEBHOOK_ENABLED=false zet de route uit terwijl er een geheim is: haal die variabele weg (of roep Content::routes() aan), anders zie je wijzigingen pas na de cache-TTL.');
         }
 
-        $usesForms = $this->viewsContain('<x-content::form') || $this->viewsContain('<x-content::page-blocks');
+        // <x-content::form> certainly shows a form. <x-content::page-blocks> only might (when a page has a form block): a missing route is a
+        // failure only while the forms are not switched off on purpose (FSC_FORMS_ENABLED=false is how a site without SDK forms says so).
+        $usesForms = $this->viewsContain('<x-content::form');
+        $mayShowForms = $this->viewsContain('<x-content::page-blocks');
+        $formsOn = (bool) $this->config('content.forms.enabled', true);
         if ($routes->getByName('content.form') !== null) {
             $this->add(self::OK, 'Formulierroute POST /' . trim((string) $this->config('content.forms.path', 'content/forms'), '/') . '/{key} is geregistreerd');
-        } elseif ($usesForms) {
+        } elseif ($usesForms || ($mayShowForms && $formsOn)) {
             $this->add(self::FAIL, 'Een formulier wordt getoond (<x-content::form> of een form-blok) maar de formulierroute staat uit: het formulier geeft bij versturen een 404', 'Haal FSC_FORMS_ENABLED=false weg (de route staat standaard aan) of roep Content::formRoutes() aan.');
+        } elseif ($mayShowForms) {
+            $this->add(self::WARN, 'Formulierroute staat uit terwijl <x-content::page-blocks> een form-blok kan tonen', 'Heeft geen enkele pagina een form-blok, dan is dit goed. Anders: haal FSC_FORMS_ENABLED=false weg of roep Content::formRoutes() aan.');
         } else {
             $this->add(self::WARN, 'Formulierroute staat uit', 'Haal FSC_FORMS_ENABLED=false weg zodra de site een formulier krijgt (<x-content::form> of een form-blok).');
         }
@@ -546,11 +556,12 @@ final class Doctor
             // The SDK's content route answers Hub paths: reported in the "automatisch" lines above.
         } elseif ($owner['by'] === 'site' && str_contains((string) $owner['uri'], '{')) {
             $this->add(self::OK, 'Catch-all voor pagina\'s uit de Hub is aanwezig (' . $owner['uri'] . ')');
-        } elseif (array_diff(Sitemap::ownPaths(), ['/']) !== []) {
+        } elseif (array_diff(Sitemap::ownPaths(true), ['/']) !== []) {
             // A hand-built site with only explicit routes: as before, a warning.
             $this->add(self::WARN, 'Geen catch-all route voor pagina\'s uit de Hub', 'Route::get(\'/{path}\', [PageController::class, \'show\'])->where(\'path\', \'.*\'); als allerlaatste route, of laat de SDK de pagina\'s tonen (FSC_AUTO_PAGES=true).');
         } else {
-            $this->add(self::FAIL, 'Geen route voor pagina\'s uit de Hub: niets toont de pagina\'s van het project', 'Laat de SDK ze tonen (FSC_AUTO=true, FSC_AUTO_PAGES=true) of bouw een catch-all: Route::get(\'/{path}\', [PageController::class, \'show\'])->where(\'path\', \'.*\'); als allerlaatste route.');
+            // FSC_AUTO_PAGES=false is a choice, not a mistake: a warning, never a failure.
+            $this->add((Auto::on('enabled') && ! Auto::on('pages')) ? self::WARN : self::FAIL, 'Geen route voor pagina\'s uit de Hub: niets toont de pagina\'s van het project', 'Laat de SDK ze tonen (FSC_AUTO=true, FSC_AUTO_PAGES=true) of bouw een catch-all: Route::get(\'/{path}\', [PageController::class, \'show\'])->where(\'path\', \'.*\'); als allerlaatste route.');
         }
 
         $this->checkWelcome();
@@ -749,10 +760,32 @@ final class Doctor
      */
     private function layouts(): array
     {
+        $ignore = array_values(array_filter((array) $this->config('content.doctor.ignore_views', []), 'is_string'));
+
         return array_filter(
             $this->views(),
-            static fn (string $contents, string $path): bool => stripos($contents, '</head>') !== false
-                && preg_match('~/(errors|mail|emails|vendor)/~', str_replace('\\', '/', $path)) !== 1,
+            function (string $contents, string $path) use ($ignore): bool {
+                if (stripos($contents, '</head>') === false) {
+                    return false;
+                }
+
+                $normal = str_replace('\\', '/', $path);
+
+                // Error pages, mail, vendor views and the common admin panel folders are not the site's public layouts.
+                if (preg_match('~/(errors|mail|emails|vendor|admin|filament|nova|backoffice|backend|beheer|dashboard|cms)/~i', $normal) === 1) {
+                    return false;
+                }
+
+                $relative = $this->relative($path);
+
+                foreach ($ignore as $pattern) {
+                    if (fnmatch($pattern, $relative) || fnmatch($pattern, $normal) || fnmatch('*/' . ltrim($pattern, '/'), $normal)) {
+                        return false;
+                    }
+                }
+
+                return true;
+            },
             ARRAY_FILTER_USE_BOTH,
         );
     }
@@ -863,7 +896,7 @@ final class Doctor
             return;
         }
 
-        $name = Layout::name();
+        $name = Layout::target();
 
         if ($name === Layout::PACKAGE) {
             return;
@@ -887,18 +920,47 @@ final class Doctor
 
         $contents = (string) file_get_contents($file);
         $section = Auto::section();
+        $this->checkStatelessLayout($name, $contents);
 
-        if (preg_match('/@yield\(\s*[\'"]' . preg_quote($section, '/') . '[\'"]/', $contents) !== 1) {
-            $this->add(self::FAIL, "Layout {$name} heeft geen @yield('{$section}'): de standaardpagina's van de SDK blijven leeg", "Zet @yield('{$section}') op de plek van de inhoud, of zet content.auto.section in config/content.php op de naam die de layout wel heeft, of publiceer de views (php artisan vendor:publish --tag=content-views) en pas ze aan.");
+        if (Layout::componentSource($contents)) {
+            $this->add(self::OK, "Layout {$name} is een componentlayout ({{ \$slot }}): de standaardpagina's van de SDK geven hun inhoud als \$slot door");
+        } elseif (preg_match('/@yield\(\s*[\'"]' . preg_quote($section, '/') . '[\'"]/', $contents) !== 1) {
+            $this->add(self::FAIL, "Layout {$name} heeft geen @yield('{$section}'): de standaardpagina's van de SDK blijven leeg", "Zet @yield('{$section}') op de plek van de inhoud (of {{ \$slot }} voor een componentlayout), of zet content.auto.section in config/content.php op de naam die de layout wel heeft, of publiceer de views (php artisan vendor:publish --tag=content-views) en pas ze aan.");
 
             return;
+        } else {
+            $this->add(self::OK, "Layout {$name} heeft @yield('{$section}') voor de standaardpagina's van de SDK");
         }
-
-        $this->add(self::OK, "Layout {$name} heeft @yield('{$section}') voor de standaardpagina's van de SDK");
 
         if (Auto::wrap() === null && ! str_contains($contents, 'fsc-wrap') && ! $this->siteAssetsContain('fsc-wrap')) {
             $this->add(self::WARN, 'De standaardpagina\'s van de SDK staan in de terugvalbreedte (.fsc-wrap) in plaats van in de contentbreedte van de site', 'Zet FSC_AUTO_WRAP op de klassen van de container van de site (bijvoorbeeld "wrap max-w-5xl"), of stijl .fsc-wrap zelf.');
         }
+    }
+
+    /**
+     * With the cookie free preset (`content.auto.middleware` = 'stateless') a content page has no session until something starts it. `@csrf`
+     * and a Hub form start it (the page then sends a session cookie: not cookie free), `$errors`/`@error` read an empty bag, and
+     * `csrf_token()` or `session()` read an unstarted session (an empty token: a post from that page ends in a 419).
+     */
+    private function checkStatelessLayout(string $name, string $contents): void
+    {
+        if (! Auto::stateless()) {
+            return;
+        }
+
+        $found = [];
+
+        foreach (['@csrf' => '/@csrf\b/', '@error' => '/@error\b/', '$errors' => '/\$errors\b/', 'session(' => '/\bsession\(/', 'csrf_token(' => '/\bcsrf_token\(/'] as $label => $pattern) {
+            if (preg_match($pattern, $contents) === 1) {
+                $found[] = $label;
+            }
+        }
+
+        if ($found === []) {
+            return;
+        }
+
+        $this->add(self::WARN, "Layout {$name} gebruikt " . implode(', ', $found) . " terwijl de contentpagina's stateless zijn (content.auto.middleware = 'stateless')", '@csrf start de sessie (de pagina stuurt dan een cookie), $errors/@error zijn leeg, en csrf_token() of session() lezen een sessie die niet gestart is (een formulier op die pagina eindigt in een 419). Haal ze uit de layout, zet ze alleen op pagina\'s van de site zelf, of laat content.auto.middleware op de standaard (web).');
     }
 
     /** Whether the site's own CSS or JS (resources/css, resources/js) mentions a string. */
@@ -920,12 +982,70 @@ final class Doctor
     }
 
     /**
-     * The site's own banner: a view of the site that sends `fsc:consent`. The published copy of the SDK banner lives under `vendor/` and is
-     * not listed by {@see views()}, so a customised SDK banner counts as the SDK's.
+     * The event the site's own banner sends: `content.analytics.consent_event` (a site may use its own name, e.g. `fss:consent`), else `fsc:consent`.
+     */
+    private function consentEvent(): string
+    {
+        $event = $this->config('content.analytics.consent_event', 'fsc:consent');
+
+        return is_string($event) && trim($event) !== '' ? trim($event) : 'fsc:consent';
+    }
+
+    /**
+     * The site's own banner: a view or a script of the site (resources/js) that sends the consent event. The published copy of the SDK banner
+     * lives under `vendor/` and is not listed by {@see views()}, so a customised SDK banner counts as the SDK's.
      */
     private function ownBanner(): bool
     {
-        return $this->viewsContain('fsc:consent');
+        $needles = array_values(array_unique([$this->consentEvent(), 'fsc:consent']));
+
+        foreach ($needles as $needle) {
+            foreach ($this->views() as $contents) {
+                if (self::dispatches($contents, $needle)) {
+                    return true;
+                }
+            }
+
+            if ($this->siteScriptsDispatch($needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a source SENDS the consent event (a banner), as opposed to only listening for it (a GTM or analytics partial that reacts to
+     * the choice): the event is constructed (`new CustomEvent('x')`) or `dispatchEvent` is called in a file that names it.
+     */
+    private static function dispatches(string $contents, string $event): bool
+    {
+        if (! str_contains($contents, $event)) {
+            return false;
+        }
+
+        $name = preg_quote($event, '/');
+
+        return preg_match('/new\s+(?:Custom)?Event\s*\(\s*[\'"]' . $name . '[\'"]/', $contents) === 1
+            || (stripos($contents, 'dispatchEvent') !== false && preg_match('/addEventListener\s*\(\s*[\'"]' . $name . '[\'"]/', $contents) !== 1);
+    }
+
+    /** Whether a script of the site (resources/js) sends the consent event. */
+    private function siteScriptsDispatch(string $needle): bool
+    {
+        $dir = $this->app->resourcePath('js');
+
+        if (! is_dir($dir)) {
+            return false;
+        }
+
+        foreach (Finder::create()->files()->in($dir)->size('< 2M')->notPath(['build', 'vendor', 'node_modules']) as $file) {
+            if (self::dispatches((string) file_get_contents($file->getRealPath()), $needle)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -962,11 +1082,11 @@ final class Doctor
         $own = $this->ownBanner();
 
         if ($own && $this->packageBanner()) {
-            $this->add(self::WARN, 'Twee cookiebanners: een eigen banner (stuurt fsc:consent) en die van de SDK (<x-content::scripts />)', 'Houd er één over. Blijft de eigen banner, zet dan FSC_AUTO_CONSENT=false (of <x-content::scripts :consent="false" />); blijft die van de SDK, haal dan de eigen weg.');
+            $this->add(self::WARN, 'Twee cookiebanners: een eigen banner (stuurt ' . $this->consentEvent() . ') en die van de SDK (<x-content::scripts />)', 'Houd er één over. Blijft de eigen banner, zet dan FSC_AUTO_CONSENT=false (of <x-content::scripts :consent="false" />); blijft die van de SDK, haal dan de eigen weg.');
         } elseif ($own) {
-            $this->add(self::OK, 'Cookiebanner gevonden (stuurt fsc:consent)');
+            $this->add(self::OK, 'Cookiebanner gevonden (stuurt ' . $this->consentEvent() . ')');
         } elseif (! $this->packageBanner()) {
-            $this->add(self::WARN, 'Geen cookiebanner gevonden (geen view stuurt fsc:consent)', 'Zonder banner draait geen code met toestemming (eigen code, heatmaps). Zet <x-content::scripts /> voor </body> (de SDK toont dan zijn banner), of bouw een eigen volgens AGENTS.md, "Cookiebanner".');
+            $this->add(self::WARN, 'Geen cookiebanner gevonden (geen view stuurt ' . $this->consentEvent() . ')', 'Zonder banner draait geen code met toestemming (eigen code, heatmaps). Zet <x-content::scripts /> voor </body> (de SDK toont dan zijn banner), of bouw een eigen volgens AGENTS.md, "Cookiebanner".');
         }
     }
 
@@ -1016,11 +1136,206 @@ final class Doctor
         }
 
         foreach ($this->serverConfigFiles() as $file) {
-            $contents = (string) file_get_contents($file);
+            // Comment lines (`# X-Frame-Options is set in PHP`) are not a header.
+            $contents = (string) preg_replace('/^[ \t]*(?:#|\/\/).*$/m', '', (string) file_get_contents($file));
 
             if (preg_match('/X-Frame-Options|frame-ancestors/i', $contents) === 1) {
                 $this->add(self::WARN, 'X-Frame-Options of frame-ancestors buiten PHP in ' . $this->relative($file), 'De webserver zet die header op elk antwoord, ook op het voorbeeld; dan kan het portaal de site niet tonen. Zet hem in PHP (middleware), de SDK past hem in het voorbeeld aan.');
             }
+        }
+    }
+
+    // --- Page builder canvas and layouts (SDK 0.31) -----------------------------------------------------------------------------
+
+    /**
+     * What the portal's page builder needs from the site to work on the page itself (selection, inline typing, reordering): the preview route
+     * that serves `preview.js`, the global middleware behind `POST /_fsc/p`, the helper script inside the package and the default path (the
+     * portal assumes `_fsc/p`). Without them the builder falls back to the Hub's own renderer, which shows the blocks in a neutral style, so a
+     * missing piece is a failure here: the site would look wrong in the editor and nobody would know why. A stale `route:cache` from before the
+     * update is the usual cause of a missing route. Nothing is said when the preview is off on purpose (the preview check already reports that).
+     */
+    private function checkPageBuilderCanvas(): void
+    {
+        if (! (bool) $this->config('content.preview.enabled', true) || ! PreviewRequest::enabled()) {
+            return;
+        }
+
+        $problems = 0;
+        $script = dirname(__DIR__, 2) . '/resources/assets/preview.js';
+        $contents = is_file($script) ? (string) file_get_contents($script) : '';
+
+        if ($contents === '' || ! str_contains($contents, 'proto: 2')) {
+            $this->add(self::FAIL, 'Canvas van de paginabouwer ontbreekt: preview.js in het pakket is leeg of van voor protocol 2', 'Installeer het pakket opnieuw (composer update fullstackstudio/content) en controleer dat vendor/ niet halfgekopieerd is.');
+            $problems++;
+        }
+
+        if (! $this->app['router']->getRoutes()->hasNamedRoute('content.preview.script')) {
+            $this->add(self::FAIL, 'Voorbeeldscript wordt niet geserveerd: route ' . ltrim(PreviewRequest::base(), '/') . '/preview.js bestaat niet', 'Het voorbeeld laadt dit script in elk antwoord; zonder kan de paginabouwer niet op de pagina bewerken. Meestal staat er een route-cache van voor de update: draai php artisan route:clear (en bij het uitrollen route:cache opnieuw), of roep ContentServiceProvider::registerPreviewRoutes() aan als je routes zelf registreert.');
+            $problems++;
+        }
+
+        $kernel = $this->app->make(HttpKernel::class);
+
+        if (method_exists($kernel, 'hasMiddleware') && ! $kernel->hasMiddleware(PreviewRequest::class)) {
+            $this->add(self::FAIL, 'Voorbeeldmiddleware ontbreekt: POST ' . PreviewRequest::base() . ' wordt niet afgehandeld', 'De portal post daar het voorbeeldtoken heen. Laat de service provider van het pakket de middleware zetten (niet uitgeschakeld met package discovery) of voeg PreviewRequest toe aan de globale middleware.');
+            $problems++;
+        }
+
+        if (trim(PreviewRequest::base(), '/') !== '_fsc/p') {
+            $this->add(self::WARN, 'FSC_PREVIEW_PATH wijkt af van de standaard (' . PreviewRequest::base() . ')', 'De paginabouwer gaat uit van /_fsc/p. Met een ander pad opent het voorbeeld niet op de pagina zelf; laat FSC_PREVIEW_PATH weg.');
+            $problems++;
+        }
+
+        if ($problems === 0) {
+            $this->add(self::OK, 'Paginabouwer kan op de pagina bewerken (voorbeeldscript, protocol 2, middleware en pad kloppen)');
+        }
+    }
+
+    /**
+     * Layouts in the builder (page builder v2). A site view (a view in `content.blocks.<type>` or the `views` prop of `<x-content::page-blocks>`)
+     * only gets a layout the site declares in `content.block_layouts.<type>`, so a site view for a type that has layouts and no entry there
+     * offers none: `LET OP`. An entry that names a type or layout the SDK does not know is a warning too (a typo never shows up in the editor).
+     * A site view without `$edit(...)` markers cannot be typed on in the builder; that is only an `INFO` (the settings pane still works).
+     */
+    private function checkPageBuilderLayouts(): void
+    {
+        $declared = (array) $this->config('content.block_layouts', []);
+        $typos = 0;
+
+        foreach ($declared as $type => $layouts) {
+            $known = BlockLook::LAYOUTS[(string) $type] ?? null;
+
+            if ($known === null) {
+                $this->add(self::WARN, "content.block_layouts.{$type}: bloktype {$type} heeft geen layouts", 'Layouts bestaan voor: ' . implode(', ', array_keys(BlockLook::LAYOUTS)) . '. Zie AGENTS.md, "Eigen blokview in de bouwer".');
+                $typos++;
+
+                continue;
+            }
+
+            $unknown = array_values(array_diff(array_filter((array) $layouts, is_string(...)), $known));
+
+            if ($unknown !== []) {
+                $this->add(self::WARN, "content.block_layouts.{$type}: onbekende layout " . implode(', ', $unknown), "De layouts van {$type} zijn: " . implode(', ', $known) . '.');
+                $typos++;
+            }
+        }
+
+        $unreadable = [];
+        $views = $this->siteBlockViews($unreadable);
+
+        // A `views` prop whose array the doctor cannot read (a variable set in a controller or composer, a config call): the builder
+        // cannot see those views either, so the site is told to put them in `content.blocks`.
+        foreach ($unreadable as $file => $expression) {
+            $this->add(
+                self::WARN,
+                'Blokviews via de views-prop van <x-content::page-blocks> in ' . $this->relative($file) . ' zijn niet te lezen (' . $expression . ')',
+                "Zet ze in config/content.php onder 'blocks' => ['<type>' => '<view>'] (en 'block_layouts'): dan ziet de doctor ze, en de paginabouwer ook. De prop blijft werken, maar alleen een array in de view zelf (@php(\$views = ['hero' => 'blocks.hero'])) of in de tag kan de doctor lezen. Zie AGENTS.md, \"Eigen blokview in de bouwer\".",
+            );
+        }
+
+        if ($views === []) {
+            if ($typos === 0) {
+                $this->add(self::OK, 'Blokken hebben geen eigen views: de standaardviews van het pakket bieden alle layouts en tinten aan');
+            }
+
+            return;
+        }
+
+        $without = [];
+        $untyped = [];
+
+        foreach ($views as $type => $view) {
+            if (isset(BlockLook::LAYOUTS[$type]) && ! array_key_exists($type, $declared)) {
+                $without[] = $type;
+            }
+
+            $file = $this->viewFile($view);
+
+            if ($file !== null && ! str_contains((string) file_get_contents($file), '$edit(')) {
+                $untyped[] = $type;
+            }
+        }
+
+        foreach ($without as $type) {
+            $this->add(
+                self::WARN,
+                "Eigen view voor blok {$type}, maar content.block_layouts heeft geen regel voor {$type}",
+                "De paginabouwer biedt dan geen layouts aan voor dit blok (de view krijgt alleen wat de site declareert). Heeft de view geen layouts, zet dan 'content.block_layouts.{$type}' => [] om dit te bevestigen; ondersteunt ze die wel, lijst ze dan op (" . implode(', ', BlockLook::LAYOUTS[$type]) . ') en druk $look op de wortel van het blok af. Zie AGENTS.md, "Eigen blokview in de bouwer".',
+            );
+        }
+
+        if ($without === [] && $typos === 0) {
+            $this->add(self::OK, 'Eigen blokviews (' . implode(', ', array_keys($views)) . '): layouts zijn gedeclareerd in content.block_layouts');
+        }
+
+        if ($untyped !== []) {
+            $this->add(self::INFO, 'Eigen blokview zonder $edit-markeringen: ' . implode(', ', $untyped), 'Zulke blokken kun je in de paginabouwer kiezen en in het instellingenpaneel wijzigen, maar niet op de pagina zelf typen. Zet ' . "{!! \$edit('veld') !!}" . ' op de elementen die je wilt kunnen typen.');
+        }
+    }
+
+    /**
+     * The block types the site renders with a view of its own: `content.blocks.<type>` and the `views` prop of `<x-content::page-blocks>`
+     * (read statically). A view in the package's namespace (`content::blocks.*`, also a published override) is a default view, like in the component.
+     *
+     * The prop is read in three forms: an array literal in the tag, a `$variable` whose array literal (`$views = ['hero' => 'blocks.hero']`)
+     * stands in the same view, and nothing else. What cannot be read (a variable from a controller or view composer, a function call) is
+     * reported in `$unreadable` as file => the prop's expression.
+     *
+     * @param array<string, string> $unreadable
+     * @return array<string, string> type => view name
+     */
+    private function siteBlockViews(array &$unreadable = []): array
+    {
+        $views = [];
+
+        foreach ((array) $this->config('content.blocks', []) as $type => $view) {
+            if (is_string($view) && $view !== '' && (string) $type !== 'unknown' && ! str_starts_with($view, 'content::blocks.')) {
+                $views[(string) $type] = $view;
+            }
+        }
+
+        foreach ($this->views() as $path => $contents) {
+            if (preg_match_all('/<x-content::page-blocks\b(?:"[^"]*"|\'[^\']*\'|[^>"\'])*>/s', $contents, $tags) < 1) {
+                continue;
+            }
+
+            foreach ($tags[0] as $tag) {
+                $source = $tag;
+
+                // `:views="$views"`: the array literal assigned to that variable in this view.
+                if (preg_match('/:views\s*=\s*(?:"\s*(\$[A-Za-z_][A-Za-z0-9_]*)\s*"|\'\s*(\$[A-Za-z_][A-Za-z0-9_]*)\s*\')/', $tag, $variable) === 1) {
+                    $name = ($variable[1] ?? '') !== '' ? $variable[1] : ($variable[2] ?? '');
+
+                    if (preg_match('/' . preg_quote($name, '/') . '\s*=\s*(?:\[|array\()([^\]\)]*)[\]\)]/s', $contents, $assigned) === 1) {
+                        $source .= ' ' . $assigned[1];
+                    } else {
+                        $unreadable[$path] = $name;
+                    }
+                } elseif (preg_match('/:views\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/', $tag, $expression) === 1 && ! str_contains($expression[0], '=>') && trim(($expression[1] ?? '') . ($expression[2] ?? '')) !== '[]') {
+                    // A function call or any other expression that is not an array literal.
+                    $unreadable[$path] = trim(($expression[1] ?? '') . ($expression[2] ?? ''));
+                }
+
+                if (preg_match_all('/[\'"]([A-Za-z][A-Za-z0-9]*)[\'"]\s*=>\s*[\'"]([A-Za-z0-9_.:\-]+)[\'"]/', $source, $pairs, PREG_SET_ORDER) > 0) {
+                    foreach ($pairs as $pair) {
+                        if ($pair[1] !== 'unknown' && ! str_starts_with($pair[2], 'content::blocks.')) {
+                            $views[$pair[1]] ??= $pair[2];
+                        }
+                    }
+                }
+            }
+        }
+
+        return $views;
+    }
+
+    /** The file behind a view name, or null when it does not resolve (a view that does not exist is not this check's business). */
+    private function viewFile(string $view): ?string
+    {
+        try {
+            return $this->app['view']->getFinder()->find($view);
+        } catch (Throwable) {
+            return null;
         }
     }
 
@@ -1327,6 +1642,7 @@ final class Doctor
                 $others = array_values(array_diff($locales, [(string) $default]));
                 $this->add(self::INFO, 'Talen van het project: ' . ($default ?? 'geen standaardtaal') . ' (standaard)' . ($others === [] ? ', geen prefix in de paden' : ', met pad-prefix: ' . implode(', ', $others)));
             }
+            $this->checkContentLocale($default, $locales);
         } catch (ContentException $e) {
             $this->add(self::FAIL, 'De Hub weigert of is onbereikbaar (' . $e->errorCode() . ', HTTP ' . $e->status() . ')', 'Controleer FSC_SERVER_TOKEN en FSC_API_URL.');
 
@@ -1524,6 +1840,47 @@ final class Doctor
         }
 
         return null;
+    }
+
+    /**
+     * A multilingual project (two or more enabled languages) needs a content language per request: without `Content::setLocale()` the cookie
+     * banner, forms, SEO texts, shop labels and module texts all come in the default language, whatever page the visitor is on. The SDK's own
+     * pages set it themselves; a site with its own routes has to. Looks for `Content::setLocale(` / `withLocale(` or a `'locale' =>` read option
+     * in the site's PHP files (not config/) and Blade views. Online only: the language list comes from the project read.
+     *
+     * @param list<string> $locales `locales` of the project read
+     */
+    private function checkContentLocale(?string $default, array $locales): void
+    {
+        $enabled = array_values(array_unique([...($default !== null ? [$default] : []), ...$locales]));
+
+        if (count($enabled) < 2) {
+            return;
+        }
+
+        $list = implode(', ', $enabled);
+
+        if ($this->autoPagesInUse()) {
+            $this->add(self::OK, "Meertalig project ({$list}): de pagina's van de SDK zetten de inhoudstaal zelf");
+
+            return;
+        }
+
+        $pattern = '/Content::(?:setLocale|withLocale)\s*\(|->withLocale\s*\(|[\'"]locale[\'"]\s*=>/';
+
+        // config/ is left out: every Laravel app has `'locale' => ...` in config/app.php.
+        $config = rtrim($this->app->configPath(), '/') . '/';
+        $files = array_filter($this->sitePhpFiles(), static fn (string $file): bool => ! str_starts_with($file, $config));
+
+        foreach ([...$files, ...array_keys([...$this->views()])] as $file) {
+            if (is_file($file) && preg_match($pattern, (string) file_get_contents($file)) === 1) {
+                $this->add(self::OK, "Meertalig project ({$list}): de site zet een inhoudstaal (" . $this->relative($file) . ')');
+
+                return;
+            }
+        }
+
+        $this->add(self::WARN, "Het project is meertalig ({$list}), maar de site zet nergens een inhoudstaal", 'Roep per verzoek Content::setLocale($locale) aan (bij een route per taal bovenaan de route of in een middleware), anders komen de cookiebanner, formulieren, SEO-teksten, verzendopties en modules altijd in de standaardtaal. Zie "Meertalige teksten" in AGENTS.md.');
     }
 
     /**

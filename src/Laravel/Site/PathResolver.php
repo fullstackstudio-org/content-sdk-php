@@ -6,6 +6,7 @@ namespace FullStackStudio\Content\Laravel\Site;
 
 use FullStackStudio\Content\ContentClient;
 use FullStackStudio\Content\Laravel\Auto\Auto;
+use FullStackStudio\Content\Laravel\HubCooldown;
 use FullStackStudio\Content\Laravel\Preview\Preview;
 
 /**
@@ -31,9 +32,9 @@ final class PathResolver
 
     private const LOCALE = '[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*';
 
-    /** The public event fields, as the Hub's `EventRules::toPublicEventView()` plus `registrationUrl` (what a pub token gets). */
-    private const EVENT_FIELDS = ['id', 'slug', 'title', 'summary', 'descriptionHtml', 'location', 'startsAt', 'endsAt', 'available', 'salesStartAt',
-        'salesEndAt', 'maxPerRegistration', 'currency', 'salesState', 'ticketTypes', 'coverMediaId', 'cover', 'registrationUrl'];
+    /** The public event fields, as the Hub's `EventRules::toPublicEventView()` plus `capacity` (the event's total seats, null for no limit; the sold and registration counters stay out) and `registrationUrl` (what a pub token gets). */
+    private const EVENT_FIELDS = ['id', 'slug', 'title', 'summary', 'descriptionHtml', 'location', 'startsAt', 'endsAt', 'capacity', 'available', 'salesStartAt',
+        'salesEndAt', 'maxPerRegistration', 'currency', 'salesState', 'ticketTypes', 'coverMediaId', 'cover', 'registrationUrl', 'locale', 'availableLocales'];
 
     /** The public fields of an active ticket type. */
     private const TICKET_FIELDS = ['id', 'name', 'description', 'priceCents', 'available'];
@@ -64,12 +65,13 @@ final class PathResolver
 
         $locale ??= $default;
         app()->setLocale($locale);
+        $this->client->setLocale($locale);
 
         $preview = Preview::isActive() ? app(Preview::class) : null;
 
         // Step 2 (not in a preview: the previewed page is what the editor wants to see)
         if ($preview === null && Auto::on('legal') && ($kind = $this->legalKind($rest)) !== null) {
-            $document = Hub::call(fn (): array => $this->client->legal->get($kind, ['locale' => $locale]));
+            $document = Hub::call(fn (): array => $this->client->legal->get($kind, ['locale' => $locale], HubCooldown::options()));
 
             if (is_array($document) && $document !== []) {
                 return new Resolved('legal', $document, $rest, $locale, ['kind' => $kind]);
@@ -80,8 +82,10 @@ final class PathResolver
         $eventTemplate = $this->urls->eventTemplate();
         $eventRoot = $eventTemplate !== null && self::rootLevel($eventTemplate);
 
-        if ($eventTemplate !== null && ! $eventRoot && ($match = self::match($eventTemplate, $rest, ['slug' => Urls::SEGMENT, 'id' => Urls::SEGMENT])) !== null) {
-            return $this->event($match['slug'] ?? $match['id'], $rest, $locale);
+        $eventHaystack = $eventTemplate !== null && str_contains($eventTemplate, '{locale}') ? $path : $rest;
+
+        if ($eventTemplate !== null && ! $eventRoot && ($match = $this->templateMatch($eventTemplate, $eventHaystack, ['slug' => Urls::SEGMENT, 'id' => Urls::SEGMENT])) !== null) {
+            return $this->event($match['slug'] ?? $match['id'], $eventHaystack, $this->templateLocale($match, $locale));
         }
 
         // Step 4
@@ -114,12 +118,13 @@ final class PathResolver
 
         // Step 5
         if (Auto::on('pages')) {
-            $page = Hub::call(fn (): array => $this->client->getPage($rest, ['locale' => $locale]));
+            $page = Hub::call(fn (): array => $this->client->getPage($rest, ['locale' => $locale], HubCooldown::options()));
 
             if (is_array($page) && $page !== [] && $preview !== null && self::isPreviewPage($page, $preview)) {
                 $own = $page['locale'] ?? null;
                 $locale = is_string($own) && in_array($own, $this->urls->locales(), true) ? $own : $locale;
                 app()->setLocale($locale);
+                $this->client->setLocale($locale);
 
                 return new Resolved('page', $page, $rest, $locale);
             }
@@ -142,8 +147,8 @@ final class PathResolver
             }
         }
 
-        if ($eventRoot && ($match = self::match($eventTemplate, $rest, ['slug' => Urls::SEGMENT, 'id' => Urls::SEGMENT])) !== null) {
-            return $this->event($match['slug'] ?? $match['id'], $rest, $locale);
+        if ($eventRoot && ($match = $this->templateMatch($eventTemplate, $eventHaystack, ['slug' => Urls::SEGMENT, 'id' => Urls::SEGMENT])) !== null) {
+            return $this->event($match['slug'] ?? $match['id'], $eventHaystack, $this->templateLocale($match, $locale));
         }
 
         return null;
@@ -151,7 +156,9 @@ final class PathResolver
 
     private function event(string $ref, string $path, string $locale): ?Resolved
     {
-        $event = Hub::call(fn (): array => $this->client->events->get($ref, ['cache' => true]));
+        // A `{locale}` template names the language of the event link: read the event in it.
+        $client = $locale === $this->client->locale() ? $this->client : $this->client->withLocale($locale);
+        $event = Hub::call(fn (): array => $client->events->get($ref, HubCooldown::options(['cache' => true])));
 
         if (! is_array($event) || $event === [] || ($event['status'] ?? 'published') === 'draft') {
             return null;
@@ -191,7 +198,7 @@ final class PathResolver
 
     private function article(string $slug, string $path, string $locale): ?Resolved
     {
-        $article = Hub::call(fn (): array => $this->client->getArticle($slug, ['locale' => $locale]));
+        $article = Hub::call(fn (): array => $this->client->getArticle($slug, ['locale' => $locale], HubCooldown::options()));
 
         if (! is_array($article) || $article === [] || ($article['status'] ?? 'published') !== 'published') {
             return null;
@@ -202,7 +209,7 @@ final class PathResolver
 
     private function category(string $slug, string $path, string $locale): ?Resolved
     {
-        $tree = Hub::call(fn (): array => $this->client->listCategories(['locale' => $locale]));
+        $tree = Hub::call(fn (): array => $this->client->listCategories(['locale' => $locale], HubCooldown::options()));
         $category = is_array($tree) ? self::findCategory($tree, $slug) : null;
 
         return $category === null ? null : $this->articleList($path, $locale, $category);
@@ -224,7 +231,7 @@ final class PathResolver
             'locale' => $locale,
             'page' => $page,
             'limit' => $perPage,
-        ]));
+        ], HubCooldown::options()));
 
         if (! is_array($list)) {
             return null;

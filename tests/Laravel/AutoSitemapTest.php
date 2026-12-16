@@ -34,6 +34,9 @@ final class AutoSitemapTest extends LaravelTestCase
     /** @var array<string, mixed> */
     private array $seo = ['robotsIndex' => true];
 
+    /** @var list<array<string, mixed>> */
+    private array $articles = [];
+
     /** @var array<string, array{0: int, 1: array<string, mixed>}> API path => status and body, overrides the defaults */
     private array $failures = [];
 
@@ -99,6 +102,7 @@ final class AutoSitemapTest extends LaravelTestCase
         return match ($path) {
             '/sitemap' => FakeTransport::json($this->sitemap),
             '/seo' => FakeTransport::json(['seo' => $this->seo]),
+            '/articles' => FakeTransport::json(['articles' => $this->articles, 'total' => count($this->articles)], 200, ['X-Total-Count' => (string) count($this->articles)]),
             '/project' => FakeTransport::json(['defaultLocale' => 'nl', 'locales' => ['nl', 'en']]),
             default => FakeTransport::json(['error' => ['code' => 'not_found', 'message' => 'x']], 404),
         };
@@ -212,6 +216,95 @@ final class AutoSitemapTest extends LaravelTestCase
         self::assertStringContainsString('<loc>https://klant.test/blog/hallo</loc><lastmod>2026-10-02</lastmod>', $xml, 'the first entry of a URL stays');
         self::assertStringContainsString('x=1&amp;y=2', $xml, 'escaped');
         self::assertSame('application/xml; charset=UTF-8', $response->headers->get('Content-Type'));
+    }
+
+    public function testExcludeAlsoRemovesHubEntries(): void
+    {
+        $this->sitemap['entries'] = [
+            ['path' => '/home', 'locale' => 'nl'],
+            ['path' => '/diensten', 'locale' => 'nl'],
+            ['path' => '/interne/pagina', 'locale' => 'nl'],
+            ['path' => '/home?x=1', 'locale' => 'nl'],
+        ];
+        $this->site(static fn (Router $router) => $router->middleware('web')->get('/', fn () => 'home'), ['sitemap' => ['enabled' => true, 'exclude' => ['home', 'interne/*']]]);
+
+        self::assertSame(['https://klant.test/', 'https://klant.test/diensten'], $this->locs($this->get('/sitemap.xml')->getContent()));
+    }
+
+    public function testPageRoutesOutsideTheWebGroupCanBeIncludedByGroupOrByName(): void
+    {
+        $routes = static function (Router $router): void {
+            $router->middleware('pages')->get('/in-pages-groep', fn () => 'x');
+            $router->get('/kaal', fn () => 'x')->name('kaal');
+            $router->get('/ander', fn () => 'x');
+        };
+
+        $this->site($routes);
+        self::assertSame([], Sitemap::ownPaths());
+
+        $this->site($routes, ['sitemap' => ['enabled' => true, 'groups' => ['web', 'pages']]]);
+        self::assertSame(['/in-pages-groep'], Sitemap::ownPaths());
+
+        $this->site($routes, ['sitemap' => ['enabled' => true, 'routes' => ['kaal']]]);
+        self::assertSame(['/kaal'], Sitemap::ownPaths());
+
+        $this->site($routes, ['sitemap' => ['enabled' => true, 'groups' => ['*']]]);
+        self::assertSame(['/ander', '/in-pages-groep', '/kaal'], Sitemap::ownPaths());
+    }
+
+    public function testExtraUrlsCanBeAddedByCallbackAndByClass(): void
+    {
+        $this->sitemap['entries'] = [['path' => '/product/a', 'locale' => 'nl', 'lastmod' => '2026-01-01']];
+        $this->site(static fn (Router $router) => $router->middleware('web')->get('/over-ons', fn () => 'x'), ['sitemap' => ['enabled' => true, 'extra' => AutoSitemapExtraProbe::class]]);
+
+        Sitemap::extra(static fn () => ['/product/a', ['path' => '/product/b', 'lastmod' => '2026-11-02']]);
+
+        try {
+            $xml = $this->get('/sitemap.xml')->getContent();
+        } finally {
+            Sitemap::flushExtra();
+        }
+
+        self::assertSame(['https://klant.test/over-ons', 'https://klant.test/product/a', 'https://klant.test/product/b', 'https://klant.test/van-de-klasse'], $this->locs($xml));
+        self::assertStringContainsString('<loc>https://klant.test/product/b</loc><lastmod>2026-11-02</lastmod>', $xml);
+        self::assertStringContainsString('<loc>https://klant.test/van-de-klasse</loc><lastmod>2026-11-03</lastmod>', $xml);
+    }
+
+    public function testRobotsPointsTheSitemapAtTheCanonicalOrigin(): void
+    {
+        $this->seo = ['robotsIndex' => true, 'canonicalOrigin' => 'https://www.klant.nl/'];
+        $this->site();
+
+        self::assertStringContainsString("Sitemap: https://www.klant.nl/sitemap.xml\n", $this->get('/robots.txt')->getContent());
+
+        $this->seo = ['robotsIndex' => true];
+        $this->site();
+
+        self::assertStringContainsString('Sitemap: http://localhost/sitemap.xml', $this->get('/robots.txt')->getContent());
+    }
+
+    public function testArticlesOfACategoryWithItsOwnPathAreAnnouncedUnderThatPath(): void
+    {
+        $this->seo = ['robotsIndex' => true, 'articlePathTemplate' => '/blog/{slug}'];
+        $this->articles = [
+            ['slug' => 'bericht', 'status' => 'published', 'categories' => [['slug' => 'nieuws', 'name' => 'Nieuws']]],
+            ['slug' => 'oplevering', 'status' => 'published', 'categories' => [['slug' => 'projecten']]],
+            ['slug' => 'los', 'status' => 'published', 'categories' => []],
+        ];
+        $this->sitemap['entries'] = [
+            ['path' => '/blog/bericht', 'locale' => 'nl', 'type' => 'article', 'slug' => 'bericht'],
+            ['path' => '/blog/oplevering', 'locale' => 'nl', 'type' => 'article', 'slug' => 'oplevering'],
+            ['path' => '/blog/los', 'locale' => 'nl', 'type' => 'article', 'slug' => 'los'],
+            ['path' => '/blog', 'locale' => 'nl', 'type' => 'page', 'slug' => 'blog'],
+        ];
+        $this->site(null, ['sitemap' => ['enabled' => true, 'category_paths' => ['nieuws' => '/nieuws', 'projecten' => 'projecten/']]]);
+
+        self::assertSame([
+            'https://klant.test/nieuws/bericht',
+            'https://klant.test/projecten/oplevering',
+            'https://klant.test/blog/los',
+            'https://klant.test/blog',
+        ], $this->locs($this->get('/sitemap.xml')->getContent()));
     }
 
     public function testTheOriginFallsBackToTheAppUrl(): void
@@ -416,5 +509,15 @@ final class AutoSitemapTest extends LaravelTestCase
 
         self::assertFalse(Robots::response()->headers->hasCacheControlDirective('public'), 'the helper sets no cache header');
         $this->get('/robots.txt')->assertOk();
+    }
+}
+
+/** Invokable class named in `content.auto.sitemap.extra`. */
+final class AutoSitemapExtraProbe
+{
+    /** @return list<array{path: string, lastmod: string}> */
+    public function __invoke(): array
+    {
+        return [['path' => '/van-de-klasse', 'lastmod' => '2026-11-03']];
     }
 }

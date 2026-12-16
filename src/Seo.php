@@ -123,7 +123,7 @@ final class Seo
     }
 
     /**
-     * Applies site overrides (`title`, `description`, `image`, `canonical`, `noindex`) over a meta array from {@see self::meta()}. Overrides are
+     * Applies site overrides (`title`, `description`, `image`, `canonical`, `noindex` (bool or a robots string), `ogType`) over a meta array from {@see self::meta()}. Overrides are
      * literal: the title template is not applied again. `image` is a URL string or `{url, width?, height?, alt?}`. Empty values are ignored.
      *
      * @param array<string, mixed> $meta
@@ -162,8 +162,19 @@ final class Seo
             $twitter['card'] = 'summary_large_image';
         }
 
-        if (($overrides['noindex'] ?? false) === true) {
+        // `noindex` is true (`noindex, nofollow`) or the robots value itself (`noindex, follow`).
+        $noindex = $overrides['noindex'] ?? false;
+
+        if ($noindex === true) {
             $meta['robots'] = 'noindex, nofollow';
+        } elseif (is_string($noindex) && trim($noindex) !== '') {
+            $meta['robots'] = trim($noindex);
+        }
+
+        $ogType = self::filled($overrides['ogType'] ?? null);
+
+        if ($ogType !== null) {
+            $og['type'] = $ogType;
         }
 
         $meta['openGraph'] = self::clean($og);
@@ -201,10 +212,14 @@ final class Seo
      * Schema.org JSON-LD for an article or an event, as a complete `<script type="application/ld+json">` tag, or '' when the resource has no
      * usable title. Only fields that exist are printed. `$url` is the absolute canonical URL (`mainEntityOfPage` for articles, `url` for events).
      *
+     * An article also carries `description` (`seoDescription`, else `excerpt`), `inLanguage` (the resource's `locale`, else `$site['locale']`) and
+     * a `publisher` Organization when `$site['name']` is known (`$site['url']` is its URL).
+     *
      * @param 'article'|'event' $type
      * @param array<string, mixed> $resource
+     * @param array{name?: ?string, url?: ?string, locale?: ?string} $site
      */
-    public static function jsonLd(string $type, array $resource, ?string $url = null, string $baseUrl = ClientOptions::DEFAULT_BASE_URL, ?string $nonce = null): string
+    public static function jsonLd(string $type, array $resource, ?string $url = null, string $baseUrl = ClientOptions::DEFAULT_BASE_URL, ?string $nonce = null, array $site = []): string
     {
         $title = self::filled($resource['title'] ?? null);
 
@@ -221,10 +236,15 @@ final class Seo
                 '@context' => 'https://schema.org',
                 '@type' => 'Article',
                 'headline' => $title,
+                'description' => self::filled($resource['seoDescription'] ?? null) ?? self::filled($resource['excerpt'] ?? null),
+                'inLanguage' => self::filled($resource['locale'] ?? null) ?? self::filled($site['locale'] ?? null),
                 'datePublished' => self::filled($resource['publishedAt'] ?? null),
                 'dateModified' => self::filled($resource['updatedAt'] ?? null),
                 'author' => $author !== null ? ['@type' => 'Person', 'name' => $author] : null,
                 'image' => $image,
+                'publisher' => self::filled($site['name'] ?? null) !== null
+                    ? self::clean(['@type' => 'Organization', 'name' => $site['name'], 'url' => self::filled($site['url'] ?? null)])
+                    : null,
                 'mainEntityOfPage' => $url !== null && $url !== '' ? ['@type' => 'WebPage', '@id' => $url] : null,
             ];
         } else {

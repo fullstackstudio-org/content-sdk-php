@@ -30,6 +30,68 @@ final class Sitemap
     /** `Cache-Control` of an answered sitemap or robots.txt (the plan's cache table). */
     public const PUBLIC_CACHE = 'public, max-age=900';
 
+    /** @var list<callable(): iterable<string|array{path: string, lastmod?: ?string, locale?: ?string}>> */
+    private static array $extra = [];
+
+    /**
+     * Adds URLs to the automatic sitemap: `Sitemap::extra(fn () => ['/product/a', ['path' => '/product/b', 'lastmod' => '2026-11-01']])`.
+     * Call it from a service provider's `boot()`. A callback returns paths (`/x`) or `['path' => ..., 'lastmod' => ..., 'locale' => ...]`.
+     * With `config:cache`, name an invokable class in `content.auto.sitemap.extra` instead.
+     *
+     * @param callable(): iterable<string|array{path: string, lastmod?: ?string, locale?: ?string}> $callback
+     */
+    public static function extra(callable $callback): void
+    {
+        self::$extra[] = $callback;
+    }
+
+    /** Forgets the callbacks given to {@see self::extra()} (tests). */
+    public static function flushExtra(): void
+    {
+        self::$extra = [];
+    }
+
+    /** @return list<array{path: string, lastmod: ?string, locale: ?string}> */
+    private static function extraEntries(): array
+    {
+        $callbacks = self::$extra;
+        $class = Auto::option('sitemap', 'extra');
+
+        if (is_string($class) && $class !== '' && class_exists($class)) {
+            $callbacks[] = app($class);
+        }
+
+        $list = [];
+
+        foreach ($callbacks as $callback) {
+            try {
+                $items = $callback();
+            } catch (Throwable $error) {
+                // A broken callback must not take the whole sitemap down.
+                try {
+                    Log::warning('[content] sitemap extra callback failed.', ['error' => $error::class]);
+                } catch (Throwable) {
+                }
+
+                continue;
+            }
+
+            foreach (is_iterable($items) ? $items : [] as $item) {
+                $path = is_string($item) ? $item : ($item['path'] ?? null);
+
+                if (!is_string($path) || trim($path) === '') {
+                    continue;
+                }
+
+                $lastmod = is_array($item) && isset($item['lastmod']) && $item['lastmod'] !== '' ? (string) $item['lastmod'] : null;
+                $locale = is_array($item) && is_string($item['locale'] ?? null) && $item['locale'] !== '' ? $item['locale'] : null;
+                $list[] = ['path' => $path, 'lastmod' => $lastmod, 'locale' => $locale];
+            }
+        }
+
+        return $list;
+    }
+
     /** Registers `Route::get(...)->noSitemap()`: keeps a route out of the automatic sitemap. Called by the service provider. */
     public static function registerRouteMacro(): void
     {
@@ -95,11 +157,27 @@ final class Sitemap
             }
 
             $urls = app(Urls::class);
+            $patterns = self::excludePatterns();
+            $categoryPaths = self::categoryPaths();
+            $articleSections = $categoryPaths === [] ? [] : self::articleSections($client, $urls, $categoryPaths);
             $origin = rtrim(is_string($hub['canonicalOrigin'] ?? null) && $hub['canonicalOrigin'] !== '' ? $hub['canonicalOrigin'] : url('/'), '/');
             $entries = [];
 
             foreach (self::ownPaths() as $path) {
                 $entries[$origin . $urls->path($path)] = null;
+            }
+
+            // Extra URLs of the site (parameterised routes, its own lastmod and order): they come before the Hub's entries and win a duplicate.
+            foreach (self::extraEntries() as $entry) {
+                $path = $entry['path'];
+                $suffix = '';
+
+                if (preg_match('/^([^?#]*)(.*)$/s', $path, $parts) === 1) {
+                    [, $path, $suffix] = $parts;
+                }
+
+                $url = $origin . $urls->path($path, $entry['locale']) . $suffix;
+                $entries[$url] ??= $entry['lastmod'];
             }
 
             foreach ($hub['entries'] ?? [] as $entry) {
@@ -109,7 +187,17 @@ final class Sitemap
                     continue;
                 }
 
+                // `exclude` also covers the Hub's own entries (a Hub page that only feeds the SEO of a designed route, e.g. `home`).
+                if ($patterns !== [] && Str::is($patterns, trim((string) preg_replace('/[?#].*$/s', '', $path), '/'))) {
+                    continue;
+                }
+
                 $locale = is_string($entry['locale'] ?? null) && $entry['locale'] !== '' ? $entry['locale'] : null;
+
+                // An article of a category with its own path (`sitemap.category_paths`) is announced under that path.
+                if (($entry['type'] ?? null) === 'article' && $articleSections !== []) {
+                    $path = self::sectionPath($path, (string) ($entry['slug'] ?? ''), $articleSections);
+                }
 
                 // Content in a language the project has not (or no longer) enabled is not served, so it is not announced either.
                 if ($locale !== null && ! in_array($locale, $urls->locales(), true)) {
@@ -135,22 +223,26 @@ final class Sitemap
     }
 
     /**
-     * Paths (`/over-ons`) of the site's own static pages, sorted (rule D11): every parameterless GET route in the `web` group, minus the
+     * Paths (`/over-ons`) of the site's own static pages, sorted (rule D11): every parameterless GET route in the `web` group (or another group named in `sitemap.groups`, or listed by name in `sitemap.routes`), minus the
      * routes of this package (`_fsc/*`, `content/*`, names `content.*`), redirects, routes behind `auth`/`can`/`verified`, routes that are
      * not pages (`api/*`, a file extension such as `.xml`, Laravel's `up`), `content.auto.sitemap.exclude` patterns and `->noSitemap()`.
      * Reads the router as it is, so it gives the same list with cached routes. No Hub call.
      *
+     * `$anyGroup` ignores the group (for the doctor: a page route in a custom group like `site` is still a page route).
+     *
      * @return list<string>
      */
-    public static function ownPaths(): array
+    public static function ownPaths(bool $anyGroup = false): array
     {
-        $patterns = array_map(static fn ($pattern): string => trim((string) $pattern, '/'), (array) Auto::option('sitemap', 'exclude', []));
+        $patterns = self::excludePatterns();
+        $groups = $anyGroup ? ['*'] : array_values(array_filter((array) Auto::option('sitemap', 'groups', ['web']), 'is_string'));
+        $names = array_values(array_filter((array) Auto::option('sitemap', 'routes', []), 'is_string'));
         $paths = [];
 
         foreach (app('router')->getRoutes()->getRoutes() as $route) {
             $uri = trim($route->uri(), '/');
 
-            if (!self::isOwnPage($route, $uri) || ($patterns !== [] && Str::is($patterns, $uri))) {
+            if (!self::isOwnPage($route, $uri, $groups ?: ['web'], $names) || ($patterns !== [] && Str::is($patterns, $uri))) {
                 continue;
             }
 
@@ -163,7 +255,88 @@ final class Sitemap
         return $paths;
     }
 
-    private static function isOwnPage(Route $route, string $uri): bool
+    /** @return array<string, string> category slug => path prefix (`sitemap.category_paths`) */
+    private static function categoryPaths(): array
+    {
+        $map = [];
+
+        foreach ((array) Auto::option('sitemap', 'category_paths', []) as $slug => $prefix) {
+            if (is_string($slug) && $slug !== '' && is_string($prefix) && trim($prefix, '/') !== '') {
+                $map[$slug] = '/' . trim($prefix, '/');
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Article slug => `[article prefix, section prefix]` for every published article of a category that has its own path. The Hub's
+     * sitemap entries carry no category, so the article list is read (all pages, a failure means no rewriting). Needs an article path
+     * template without `{locale}`.
+     *
+     * @param array<string, string> $categoryPaths
+     * @return array{prefix: string, sections: array<string, string>}|array{}
+     */
+    private static function articleSections(ContentClient $client, Urls $urls, array $categoryPaths): array
+    {
+        try {
+            $template = $urls->articleTemplate();
+
+            if (str_contains($template, '{locale}') || preg_match('#^(/.+)/\{slug\}$#D', $template, $m) !== 1) {
+                return [];
+            }
+
+            $sections = [];
+
+            for ($page = 1; $page <= 50; $page++) {
+                $list = $client->listArticles(['status' => 'published', 'page' => $page, 'limit' => 100]);
+                $articles = is_array($list['articles'] ?? null) ? $list['articles'] : [];
+
+                foreach ($articles as $article) {
+                    foreach ((array) ($article['categories'] ?? []) as $category) {
+                        $slug = is_array($category) ? ($category['slug'] ?? null) : $category;
+
+                        if (is_string($slug) && isset($categoryPaths[$slug]) && is_string($article['slug'] ?? null)) {
+                            $sections[$article['slug']] ??= $categoryPaths[$slug];
+                        }
+                    }
+                }
+
+                if (count($articles) < 100) {
+                    break;
+                }
+            }
+
+            return $sections === [] ? [] : ['prefix' => $m[1], 'sections' => $sections];
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /** @param array{prefix?: string, sections?: array<string, string>} $sections */
+    private static function sectionPath(string $path, string $slug, array $sections): string
+    {
+        $section = $sections['sections'][$slug] ?? null;
+        $prefix = $sections['prefix'] ?? '';
+
+        if ($section === null || $prefix === '' || !str_starts_with($path, $prefix . '/')) {
+            return $path;
+        }
+
+        return $section . substr($path, strlen($prefix));
+    }
+
+    /** @return list<string> the `sitemap.exclude` patterns without surrounding slashes */
+    private static function excludePatterns(): array
+    {
+        return array_values(array_map(static fn ($pattern): string => trim((string) $pattern, '/'), (array) Auto::option('sitemap', 'exclude', [])));
+    }
+
+    /**
+     * @param list<string> $groups middleware or group names of which a route needs one (`web` by default; `*` = any route)
+     * @param list<string> $names route names that are included whatever their middleware (`sitemap.routes`)
+     */
+    private static function isOwnPage(Route $route, string $uri, array $groups, array $names): bool
     {
         if (!in_array('GET', $route->methods(), true) || $route->isFallback || str_contains($uri, '{') || ($route->defaults[self::NO_SITEMAP] ?? false)) {
             return false;
@@ -188,17 +361,70 @@ final class Sitemap
 
         $middleware = array_map(static fn ($item): string => is_string($item) ? $item : '', $route->gatherMiddleware());
 
-        if (!in_array('web', $middleware, true)) {
+        $listed = is_string($name) && in_array($name, $names, true);
+
+        if (!$listed && !in_array('*', $groups, true) && array_intersect($groups, $middleware) === []) {
             return false;
         }
 
         foreach ($middleware as $item) {
-            if ($item === 'verified' || $item === 'auth' || str_starts_with($item, 'auth:') || str_starts_with($item, 'can:')) {
+            if (in_array($item, ['verified', 'auth', 'guest', 'signed', 'password.confirm'], true) || str_starts_with($item, 'auth:') || str_starts_with($item, 'can:')
+                || str_starts_with($item, 'guest:') || str_starts_with($item, 'signed:')) {
                 return false;
             }
         }
 
+        // The same by class, also behind a group of the site's own or an alias: the framework's auth, guest, signed, verified and
+        // authorize middleware, and a custom auth class (`App\Http\Middleware\Authenticate`, `EnsureUserIsAuthenticated`, ...).
+        try {
+            $resolved = app('router')->resolveMiddleware($route->gatherMiddleware());
+        } catch (Throwable) {
+            $resolved = [];
+        }
+
+        foreach ($resolved as $item) {
+            if (is_string($item) && self::isPrivateMiddleware(explode(':', $item, 2)[0])) {
+                return false;
+            }
+        }
+
+        // A page on another host (`Route::domain()`) is not a page of this sitemap's origin.
+        if (($route->getDomain() ?? '') !== '') {
+            return false;
+        }
+
+        // A thank-you page after a form (`/bedankt`, `/contact/bedankt`) is not a landing page.
+        $last = strtolower((string) last(explode('/', $uri)));
+        $thanks = array_map(static fn ($path): string => strtolower(trim((string) $path, '/')), (array) Auto::option('sitemap', 'thank_you', ['bedankt', 'thank-you']));
+
+        if ($last !== '' && (in_array($last, $thanks, true) || in_array(strtolower($uri), $thanks, true))) {
+            return false;
+        }
+
         return true;
+    }
+
+    /** Middleware classes that mark a page as private (login, guest only, signed link, verified e-mail, authorisation). */
+    private static function isPrivateMiddleware(string $class): bool
+    {
+        foreach ([
+            'Illuminate\\Auth\\Middleware\\Authenticate',
+            'Illuminate\\Auth\\Middleware\\AuthenticateWithBasicAuth',
+            'Illuminate\\Auth\\Middleware\\RedirectIfAuthenticated',
+            'Illuminate\\Auth\\Middleware\\EnsureEmailIsVerified',
+            'Illuminate\\Auth\\Middleware\\Authorize',
+            'Illuminate\\Auth\\Middleware\\RequirePassword',
+            'Illuminate\\Routing\\Middleware\\ValidateSignature',
+        ] as $private) {
+            if ($class === $private || (class_exists($class) && is_a($class, $private, true))) {
+                return true;
+            }
+        }
+
+        // A custom auth class that does not extend the framework's: by name (`Authenticate`, `EnsureUserIsAuthenticated`, `RequireAuth`).
+        $base = substr($class, (int) strrpos('\\' . $class, '\\'));
+
+        return str_contains($base, 'Authenticat') || preg_match('/^Requires?Auth/', $base) === 1;
     }
 
     /** A Hub path (without locale prefix, may carry a query) as an absolute URL; a path that already starts with its locale is not prefixed twice. */
