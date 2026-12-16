@@ -234,7 +234,7 @@ gives `{"ok":true}`, `curl -s -o /dev/null -w '%{http_code}' https://<site>/best
 
 ### A7. Redirects from the Hub
 
-`RedirectMiddleware` first in the web group (snippet in A4). It looks up GET/HEAD paths (skips `/api`, `/build`, `/storage` and files with an
+`RedirectMiddleware` first in the web group (snippet in A4). It looks up GET/HEAD paths (skips `/api`, `/build`, `/storage`, `/_fsc` and files with an
 extension), caches every answer (also "no redirect"), keeps the query string (utm, click ids) and pauses 15 s when the Hub is down.
 Your own redirects (route redirects, `www` to apex) must keep the query string too (`$request->getQueryString()`; nginx `return 301
 https://example.nl$request_uri;`). Verify: `fsc:doctor` line `RedirectMiddleware staat vooraan`; a redirect made in the Hub answers
@@ -986,6 +986,75 @@ privacy sentences (A11). Recipes: "FullStack Intelligence" and its subsections. 
 Only when the site runs its own customer login with invoices, tickets or services. Build the signed provider route of "Accountgegevens via de chat"
 below and the session handle cookie `fsi_sess`; add the privacy sentence. A brochure site skips this.
 
+### Own admin panel of the site (only for a site with its own `/admin`)
+
+Only when the site has its OWN admin panel for advanced work (a custom dashboard, an import tool) that the customer should reach from the
+FullStack Studio portal with one click. A brochure site skips this. How it works: the Hub admin (module `site`, "Website-standaarden") gets the
+panel URL in "Beheerpaneel van de site" (or MCP `set_project_modules` with the whole `site` config plus `adminPanel: {url, label?}`; https,
+max 500 characters, label max 40, default "Beheerpaneel"). The portal then shows the link; a click sends the user to
+`https://<site>/_fsc/admin-sso?t=<single-use token>` (60 s, once, only this project's server token can redeem it). The SDK route redeems
+it and calls YOUR handler; the SDK never creates a user or a session itself.
+
+Register exactly one handler in a service provider (`AppServiceProvider::boot()`). Link the panel's users to the portal user by `userId`
+(store it once, e.g. in a `fss_portal_user_id` column) or by the `email`, which the portal confirmed; never by name:
+
+```php
+use FullStackStudio\Content\AdminSsoLogin;
+use FullStackStudio\Content\Laravel\Facades\Content;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+Content::adminSso(function (AdminSsoLogin $login, Request $request) {
+    // Only the owner and admins of the customer's team. A plain member (or anyone you do not know) gets the "no access" page.
+    if (! $login->isManager()) {
+        return null;
+    }
+
+    // Your own users: first the portal user id you stored, else the confirmed email address. Create nothing you did not plan for.
+    $user = \App\Models\User::where('is_admin', true)
+        ->where(fn ($query) => $query->where('fss_portal_user_id', $login->userId)->orWhere('email', $login->email))
+        ->first();
+
+    if ($user === null) {
+        return null;
+    }
+
+    // A new session for this login: drop whatever session the browser had (another user, or an attacker's, see below).
+    $request->session()->invalidate();
+    Auth::login($user);
+    $request->session()->regenerate();
+
+    return redirect($login->redirectTo);
+});
+```
+
+`AdminSsoLogin` (readonly): `userId`, `email` (lower case, confirmed by the portal), `name`, `role` (`owner`|`admin`|`member` in the
+customer's team), `customerId`, `customerName`, `impersonatedBy` (the FullStack Studio staff member's name during "log in as customer",
+else null; show a banner or log it), `redirectTo` (the panel URL, same origin as the site), `issuedAt`; helpers `isManager()`,
+`isImpersonated()`. Return a response (normally `redirect($login->redirectTo)`); `null` or `false` shows the neutral 403 "Je hebt geen
+toegang tot het beheerpaneel van deze site."
+
+What the route does without you: 404 without a handler (no Hub call); the neutral 403 "Deze inloglink is verlopen of al gebruikt. Open het
+beheerpaneel opnieuw vanuit het portaal." for an unknown, used, expired or malformed token; 503 when the Hub cannot be reached; a neutral 500
+when your handler throws (the error is reported, without the token); 429 above 20 attempts per visitor IP per minute. Every answer has
+`Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. The token is taken out of the request before anything
+runs (query, `QUERY_STRING`, `REQUEST_URI`), so it is not in `$request->fullUrl()`, the session's `_previous.url` or the SDK's error reports.
+Access logs in front of PHP (nginx, Cloudflare) do see it: that is accepted, because it works 60 seconds and only once. If the site sends
+errors to its own Sentry, scrub the `t` query parameter of `/_fsc/admin-sso` there too. The route runs in the `web` group (session
+available), is registered before your routes (a catch-all does not shadow it) and is skipped by the Hub redirects; do not add your own route on
+`/_fsc/admin-sso`. Switch it off with `FSC_AUTO_ADMIN_SSO=false`.
+
+Login CSRF, and why it is accepted: someone who gets hold of an unused link (it is in their own browser for a moment) can send it to someone
+else; whoever opens it first is logged in as the person the link was made for. Because a link is only made for a logged-in portal user of the
+same customer, the worst case is that a colleague of that customer ends up logged in as the sender, in the sender's own panel account (the
+sender gains nothing they did not have). That is why the handler must start a fresh session (`invalidate()` + `regenerate()` above) and link
+the account by `userId` or the confirmed email, never by something the browser sends. Show who is logged in on every panel page, so a
+wrong account is noticed.
+
+Verify: `fsc:doctor --online` says `OK` "Beheerpaneel: <url> met handler Content::adminSso()" (`FOUT` when the Hub has a panel and the site no
+handler: the portal link would end in a 404); open the link from the portal as owner (logged in, on the panel) and as member (403 page);
+open the same link twice (second time the 403 "verlopen of al gebruikt").
+
 ### Meertalige site (project `locales` has more than one language)
 
 The languages of a site are the ones FullStack Studio enabled for the project in the Hub (`GET /api/v1/project` → `locales`, default
@@ -1015,7 +1084,7 @@ Checks the "Altijd verplicht" items it can see from the app and prints one Dutch
 |---|---|
 | (none) | full check, needs the real env (`FSC_SERVER_TOKEN`, `FSC_WEBHOOK_SECRET`, `APP_KEY`) |
 | `--skip-env` | skip the secret checks (CI, a checkout without `.env`) |
-| `--online` | also call the Hub once: token valid, project name, `Modules aan: ...`, `canonicalOrigin`, and with `members` on: `verifyUrl`/`resetUrl` set and landing on an own route |
+| `--online` | also call the Hub once: token valid, project name, `Modules aan: ...`, `canonicalOrigin`, and with `members` on: `verifyUrl`/`resetUrl` set and landing on an own route; the admin panel of the site (`adminPanel` in the Hub vs `Content::adminSso()`) |
 | `--strict` | exit 1 on `LET OP` too |
 
 It checks: env keys and token type, `FSC_API_URL` https, `SESSION_DRIVER` not cookie, `APP_URL` https and `URL::forceScheme('https')` (FOUT in
@@ -1065,6 +1134,7 @@ errors, no 502), then once to a Hub form whose recipients you checked (A9).
 | `public/robots.txt` left in place | robots.txt ignores the Hub (a test site gets indexed) | delete it (A6) |
 | Catch-all not last | own routes 404 or show a Hub page | move it to the end (A6) |
 | Module `members` on without `verifyUrl`/`resetUrl` in the Hub | every sign-up refused (409), "forgot password" fails | set both links ("members") |
+| `adminPanel` set in the Hub without `Content::adminSso()` on the site | the portal's panel link ends in a 404 | register the handler ("Own admin panel of the site") |
 | `request()->fullUrl()` in canonical/og:url | `?fscn=` and utm values in canonical and shares | build from the path (A5) |
 | Layout without `<x-content::head />` | no favicon, verification or owner code; dev panel missing | A5 |
 | No cookie banner | heatmaps, replay and owner's marketing code never run | A10 |

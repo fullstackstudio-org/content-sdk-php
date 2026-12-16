@@ -576,6 +576,31 @@ final class ContentClient
         return ($reply->data['confirmed'] ?? false) === true;
     }
 
+    // --- Admin panel login (one click from the FullStack Studio portal) ---------------------------------------------------
+
+    /**
+     * Redeems the single-use token of an admin panel login (`GET /_fsc/admin-sso?t=` on this site; the SDK's route calls this for you). The
+     * portal user clicked the panel link; the Hub issued a token that works once, for 60 seconds, and only with this project's server token.
+     * Never cached; 5 s timeout unless `timeoutMs` says otherwise.
+     *
+     * Throws a {@see ContentException} for everything else: 404 `token_invalid` for an unknown, used, expired or foreign token (one answer for
+     * all), 403 for a publishable token, 429 `rate_limited`, `timeout` and `network_error` when the Hub is not reachable.
+     *
+     * @param array<string, mixed> $options
+     * @throws ContentException
+     */
+    public function redeemAdminSso(#[\SensitiveParameter] string $token, array $options = []): AdminSsoLogin
+    {
+        $reply = $this->context->execute([
+            'method' => 'POST',
+            'path' => '/admin-sso/redeem',
+            'body' => ['token' => $token],
+            'options' => ['timeoutMs' => 5000, ...$options],
+        ]);
+
+        return AdminSsoLogin::fromArray(is_array($reply->data) ? $reply->data : []);
+    }
+
     // --- Media -----------------------------------------------------------------------------------------------------------
 
     /**

@@ -16,7 +16,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Performs a redirect from Content (mirror of `contentRedirectMiddleware`). Add it to the web group, early. Only GET and HEAD
- * requests are looked up; `/api`, `/build`, `/storage` and files with an extension are skipped. Results (including "no redirect")
+ * requests are looked up; `/api`, `/build`, `/storage`, the SDK routes under `/_fsc/` and files with an extension are skipped. Results (including "no redirect")
  * are cached under the `content:redirects` tag by the client, and an outage at Content pauses lookups for 15 seconds.
  */
 final class RedirectMiddleware

@@ -1169,6 +1169,69 @@ final class DoctorCommandTest extends LaravelTestCase
         $this->assertLine($results, Doctor::WARN, 'Leden: resetUrl https://example.nl/verify-email bevat geen {token}');
     }
 
+    /** @param array<string, mixed>|null|false $panel false = the key is absent (older Hub or module off) */
+    private function hubWithAdminPanel(array|null|false $panel, array $modules = ['pages', 'seo', 'site']): void
+    {
+        $project = ['name' => 'Voorbeeld', 'defaultLocale' => 'nl', 'locales' => ['nl'], 'modules' => $modules];
+        if ($panel !== false) {
+            $project['adminPanel'] = $panel;
+        }
+        $this->hub(['robotsIndex' => true, 'canonicalOrigin' => 'https://example.nl', 'entries' => [['path' => '/']]], ['canonicalOrigin' => 'https://example.nl', 'robotsIndex' => true], 200, $project);
+    }
+
+    public function testOnlineAdminPanelWithoutHandlerIsAFailure(): void
+    {
+        $this->site();
+        $this->hubWithAdminPanel(['url' => 'https://example.nl/admin', 'label' => 'Beheer']);
+
+        $this->assertLine($this->onlineResults(), Doctor::FAIL, 'Beheerpaneel: de Hub stuurt portaalgebruikers naar https://example.nl/admin, maar deze site heeft geen Content::adminSso()');
+    }
+
+    public function testOnlineAdminPanelWithHandlerIsOkAndAnotherHostAWarning(): void
+    {
+        $this->site();
+        \FullStackStudio\Content\Laravel\Facades\Content::adminSso(static fn () => null);
+        $this->hubWithAdminPanel(['url' => 'https://example.nl/admin', 'label' => 'Beheer']);
+
+        $results = $this->onlineResults();
+        $this->assertLine($results, Doctor::OK, 'Beheerpaneel: https://example.nl/admin met handler Content::adminSso()');
+        $this->assertLine($results, Doctor::OK, 'handler en route /_fsc/admin-sso staan klaar');
+
+        $this->hubWithAdminPanel(['url' => 'https://elders.nl/admin', 'label' => 'Beheer']);
+        $this->assertLine($this->onlineResults(), Doctor::WARN, 'Beheerpaneel: https://elders.nl/admin wijst naar een andere host');
+    }
+
+    public function testOnlineHandlerWithoutAdminPanelIsInfo(): void
+    {
+        $this->site();
+        \FullStackStudio\Content\Laravel\Facades\Content::adminSso(static fn () => null);
+
+        $this->hubWithAdminPanel(null);
+        $this->assertLine($this->onlineResults(), Doctor::INFO, 'Beheerpaneel: Content::adminSso() is gezet, maar de Hub heeft geen adminPanel');
+
+        $this->hubWithAdminPanel(false, ['pages', 'seo']);
+        $this->assertLine($this->onlineResults(), Doctor::INFO, 'maar de module Website-standaarden staat uit');
+
+        $this->hubWithAdminPanel(false);
+        $this->assertLine($this->onlineResults(), Doctor::INFO, 'de Hub geeft adminPanel niet terug (oudere Hub)');
+    }
+
+    public function testNoHandlerAndNoAdminPanelSaysNothing(): void
+    {
+        $this->site();
+        $this->hubWithAdminPanel(null);
+
+        self::assertNull($this->statusOf($this->onlineResults(), 'Beheerpaneel'));
+    }
+
+    public function testAHandlerWithTheRouteSwitchedOffIsAFailure(): void
+    {
+        $this->site(null, ['content.auto.admin_sso' => false]);
+        \FullStackStudio\Content\Laravel\Facades\Content::adminSso(static fn () => null);
+
+        $this->assertLine($this->results(), Doctor::FAIL, 'Content::adminSso() is gezet, maar de route /_fsc/admin-sso staat uit');
+    }
+
     public function testOnlineMembersOnAnOlderHubIsInfo(): void
     {
         $this->site();

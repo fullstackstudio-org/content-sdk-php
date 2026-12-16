@@ -76,6 +76,9 @@ final class ContentServiceProvider extends ServiceProvider
         $this->app->bindIf(\FullStackStudio\Content\Laravel\Visitor\Upstream::class, \FullStackStudio\Content\Laravel\Visitor\CurlUpstream::class);
 
         $this->app->singleton(Errors::class, fn ($app): Errors => new Errors($app));
+
+        // The site's one handler of the admin panel login (`Content::adminSso()`), per application.
+        $this->app->singleton(\FullStackStudio\Content\Laravel\AdminSso\AdminSso::class);
         $this->app->singleton(ErrorReporter::class, fn ($app): ErrorReporter => new ErrorReporter($app, $app->make(Errors::class)));
     }
 
@@ -113,6 +116,9 @@ final class ContentServiceProvider extends ServiceProvider
         // The Hub's visitor pages (`/a/...`, `/e/...`, `/n/...`, `/t/...`, `/r/...` and the file links): here in `boot()`, before the site's
         // route files, so a site catch-all does not shadow them (plan decision V2).
         \FullStackStudio\Content\Laravel\Visitor\VisitorRoutes::register($this->app);
+
+        // One-click login from the portal into the site's own admin panel (`GET /_fsc/admin-sso`), also before the site's route files.
+        \FullStackStudio\Content\Laravel\AdminSso\AdminSso::registerRoute($this->app);
 
         if ($this->app['config']->get('content.webhook.enabled')) {
             self::registerWebhookRoute();

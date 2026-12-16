@@ -101,7 +101,8 @@ final class Errors
 
     /**
      * Text to remove from exception messages of the current request: on a visitor page of the Hub (plan sdk-out-of-the-box, section 8) the
-     * path holds capability tokens, so the path becomes its scrubbed form (`/a/l/…`) and each token `…`. Empty for every other request.
+     * path holds capability tokens, so the path becomes its scrubbed form (`/a/l/…`) and each token `…`; on the admin panel login
+     * (`/_fsc/admin-sso?t=`) the token of the query becomes `…`. Empty for every other request.
      *
      * @return array<string, string>
      */
@@ -114,6 +115,14 @@ final class Errors
 
             $request = $this->app['request'];
             $path = $request->getPathInfo();
+
+            // The admin panel login carries its single-use token in the query (`/_fsc/admin-sso?t=`). The route takes it out of the request
+            // at once and keeps it only in a request attribute; before that, the query still has it.
+            if (trim($path, '/') === \FullStackStudio\Content\Laravel\AdminSso\AdminSso::URI) {
+                $token = $request->attributes->get(\FullStackStudio\Content\Laravel\AdminSso\AdminSso::TOKEN_ATTRIBUTE) ?? $request->query('t');
+
+                return is_string($token) && strlen($token) >= 8 ? [$token => '…', rawurlencode($token) => '…'] : [];
+            }
 
             if (! \FullStackStudio\Content\Laravel\Visitor\VisitorRoutes::matches($path)) {
                 return [];

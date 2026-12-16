@@ -25,10 +25,14 @@ final class RedirectResolver
     {
     }
 
-    /** Next internals, `/api/`, `/build`, `/storage` and files with an extension. */
+    /**
+     * Next internals, `/api/`, `/build`, `/storage`, the SDK's own routes under `/_fsc/` (a redirect rule of the site must never break them,
+     * and the admin panel login must not cost a Hub lookup) and files with an extension.
+     */
     public static function defaultSkip(string $path): bool
     {
-        return $path === '/api' || str_starts_with($path, '/api/') || str_starts_with($path, '/_next/') || $path === '/build' || str_starts_with($path, '/build/')
+        return $path === '/api' || str_starts_with($path, '/api/') || str_starts_with($path, '/_next/') || $path === '/_fsc' || str_starts_with($path, '/_fsc/')
+            || $path === '/build' || str_starts_with($path, '/build/')
             || $path === '/storage' || str_starts_with($path, '/storage/') || preg_match('/\.[a-z0-9]+$/i', $path) === 1;
     }
 

@@ -34,6 +34,7 @@ final class SdkCoverageTest extends TestCase
         '/address/suggest' => '`suggestAddresses()`: Dutch address lookup is Laravel/PHP only; the JS SDK is frozen and gets no new routes.',
         '/address/lookup' => '`lookupAddress()`: see `/address/suggest`.',
         '/site' => '`getSite()`: the site standards (module `site`) are Laravel/PHP only; the JS SDK is frozen and gets no new routes.',
+        '/admin-sso/redeem' => '`redeemAdminSso()`: the one-click login from the portal into the site\'s own admin panel (plan site-admin-sso) is Laravel/PHP only; the JS SDK is frozen and gets no new routes.',
         '/intelligence/identify' => '`identifyVisitor()`: FullStack Intelligence (module `intelligence`) is Laravel/PHP only; the JS SDK is frozen and gets no new routes.',
         '/intelligence/decide' => '`decideSlots()`: FullStack Intelligence personalisation (phase 7) is Laravel/PHP only; the JS SDK is frozen and gets no new routes.',
         '/intelligence/link' => '`linkNewsletterClick()`: newsletter click links to FullStack Intelligence (plan ootb-integrations D9); Laravel/PHP only, the JS SDK is frozen and gets no new routes.',

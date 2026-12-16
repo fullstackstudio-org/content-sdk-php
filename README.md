@@ -230,7 +230,7 @@ middleware group, which has no CSRF protection. If you register it in the `web` 
 `$middleware->validateCsrfTokens(except: ['content/webhook']);`.
 
 **Redirects**: add `FullStackStudio\Content\Laravel\RedirectMiddleware` early in the `web` group. It looks up GET/HEAD paths (skipping
-`/api`, `/build`, `/storage` and files with an extension), caches the answers under the `content:redirects` tag and pauses for 15
+`/api`, `/build`, `/storage`, `/_fsc` and files with an extension), caches the answers under the `content:redirects` tag and pauses for 15
 seconds if Content is down.
 
 **SEO**: `<x-content::meta :page="$article" path="/blog/{{ $article['slug'] }}" type="article" />` in `<head>` (title, description,
@@ -366,6 +366,45 @@ site's share image (`social.ogImage`) when the page and the SEO settings have no
 
 The pages catch-all, `RedirectMiddleware`, `Sitemap::response()` and `Robots::response()` belong in every site as well; with their module off they give a
 404, do nothing or list only your own entries, without errors. Exact code: `AGENTS.md`, section "Altijd in elke site".
+
+## Own admin panel: one click from the portal
+
+A site with its own admin panel can let the customer in from the FullStack Studio portal with one click. Set the panel URL in the Hub
+(module `site`, "Beheerpaneel van de site"), then register one handler:
+
+```php
+use FullStackStudio\Content\AdminSsoLogin;
+use FullStackStudio\Content\Laravel\Facades\Content;
+use Illuminate\Http\Request;
+
+// AppServiceProvider::boot()
+Content::adminSso(function (AdminSsoLogin $login, Request $request) {
+    if (! $login->isManager()) {
+        return null; // 403 "no access"
+    }
+
+    // Link by the stored portal user id, or the email address the portal confirmed.
+    $user = \App\Models\User::where('is_admin', true)
+        ->where(fn ($query) => $query->where('fss_portal_user_id', $login->userId)->orWhere('email', $login->email))
+        ->first();
+
+    if ($user === null) {
+        return null;
+    }
+
+    $request->session()->invalidate();
+    \Illuminate\Support\Facades\Auth::login($user);
+    $request->session()->regenerate();
+
+    return redirect($login->redirectTo);
+});
+```
+
+The portal sends the user to `GET /_fsc/admin-sso?t=<token>`; the SDK redeems the single-use token (60 seconds, once, only with this
+project's server token: `$client->redeemAdminSso($token)`) and calls the handler. Without a handler the route answers 404; an expired or
+used link gets a neutral 403 page, a handler that throws a neutral 500. The token is removed from the request before the handler runs (not in
+`fullUrl()` or the session's previous URL); access logs in front of PHP still see it (60 seconds, once). `FSC_AUTO_ADMIN_SSO=false` switches
+the route off. `php artisan fsc:doctor --online` checks both sides. See AGENTS.md for the login CSRF note.
 
 ## Analytics (Umami and the Hub's native engine)
 

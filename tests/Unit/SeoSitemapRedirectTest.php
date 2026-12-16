@@ -117,7 +117,7 @@ final class SeoSitemapRedirectTest extends TestCase
         self::assertSame(1500, $this->http->last()->timeoutMs);
 
         $before = count($this->http->requests);
-        foreach (['/api/v1/x', '/_next/static/a.js', '/build/app.css', '/storage/a.png', '/favicon.ico'] as $skipped) {
+        foreach (['/api/v1/x', '/_next/static/a.js', '/build/app.css', '/storage/a.png', '/favicon.ico', '/_fsc', '/_fsc/admin-sso', '/_fsc/x/verify'] as $skipped) {
             self::assertNull($resolver->resolve($skipped));
         }
         self::assertCount($before, $this->http->requests);

@@ -66,6 +66,7 @@ final class Doctor
         $this->section(fn () => $this->checkLayouts());
         $this->section(fn () => $this->checkResponseHeaders());
         $this->section(fn () => $this->checkPreview());
+        $this->section(fn () => $this->checkAdminSsoRoute());
         $this->section(fn () => $this->checkPageBuilderBlocks());
         $this->section(fn () => $this->checkPageBlocksWidth());
         $this->section(fn () => $this->checkPublicFiles());
@@ -1351,6 +1352,90 @@ final class Doctor
         $this->checkUploadLimit($project);
         $this->checkSitemap($seo);
         $this->checkMembers($project, $seo);
+        $this->checkAdminPanel($project, $seo);
+    }
+
+    /**
+     * The one-click login from the portal into the site's own admin panel (offline part): a registered handler needs the route, and the
+     * route must be the SDK's own (a site route on `/_fsc/admin-sso` would get the token without redeeming it the same way).
+     */
+    private function checkAdminSsoRoute(): void
+    {
+        $sso = $this->app->make(\FullStackStudio\Content\Laravel\AdminSso\AdminSso::class);
+
+        if (! $sso->hasHandler()) {
+            return;
+        }
+
+        if (! \FullStackStudio\Content\Laravel\AdminSso\AdminSso::enabled()) {
+            $this->add(self::FAIL, 'Content::adminSso() is gezet, maar de route /_fsc/admin-sso staat uit (FSC_AUTO_ADMIN_SSO=false of FSC_AUTO=false)', 'Zonder de route komt de inloglink uit het portaal nergens uit. Zet FSC_AUTO_ADMIN_SSO weer aan.');
+
+            return;
+        }
+
+        $route = $this->match('GET', '/' . \FullStackStudio\Content\Laravel\AdminSso\AdminSso::URI);
+
+        if ($route === null || $route->getName() !== \FullStackStudio\Content\Laravel\AdminSso\AdminSso::NAME) {
+            $this->add(self::FAIL, 'GET /_fsc/admin-sso komt niet bij de SDK uit', 'Een eigen route van de site vangt het pad af. Haal die weg: de SDK wisselt de inloglink in en roept Content::adminSso() aan.');
+
+            return;
+        }
+
+        $this->add(self::OK, 'Inloggen vanuit het portaal in het beheerpaneel: handler en route /_fsc/admin-sso staan klaar');
+    }
+
+    /**
+     * The online part: `adminPanel` in the project read (server token, module `site` on, Hub with the admin SSO). A panel without a handler is
+     * a broken link in the portal (FOUT); a handler without a panel is fine (INFO). The panel should be on this site's host.
+     *
+     * @param array<string, mixed> $project
+     * @param array<string, mixed>|null $seo
+     */
+    private function checkAdminPanel(array $project, ?array $seo): void
+    {
+        $hasHandler = $this->app->make(\FullStackStudio\Content\Laravel\AdminSso\AdminSso::class)->hasHandler();
+        $siteOn = in_array('site', (array) ($project['modules'] ?? []), true);
+
+        if (! array_key_exists('adminPanel', $project)) {
+            if ($hasHandler) {
+                $this->add(self::INFO, $siteOn
+                    ? 'Beheerpaneel: de Hub geeft adminPanel niet terug (oudere Hub)'
+                    : 'Beheerpaneel: Content::adminSso() is gezet, maar de module Website-standaarden staat uit', 'Zet in de Hub, module Website-standaarden, het adres van het beheerpaneel; dan verschijnt de link in het portaal.');
+            }
+
+            return;
+        }
+
+        $panel = is_array($project['adminPanel']) ? $project['adminPanel'] : null;
+        $url = is_string($panel['url'] ?? null) ? $panel['url'] : null;
+
+        if ($url === null) {
+            if ($hasHandler) {
+                $this->add(self::INFO, 'Beheerpaneel: Content::adminSso() is gezet, maar de Hub heeft geen adminPanel', 'Zet in de Hub (module Website-standaarden) het adres van het beheerpaneel; dan verschijnt de link in het portaal.');
+            }
+
+            return;
+        }
+
+        if (! $hasHandler) {
+            $this->add(self::FAIL, "Beheerpaneel: de Hub stuurt portaalgebruikers naar {$url}, maar deze site heeft geen Content::adminSso()", 'Registreer in een service provider Content::adminSso(fn (AdminSsoLogin $login, Request $request) => ...), anders eindigt de link in het portaal in een 404. Zie AGENTS.md, "Own admin panel of the site".');
+
+            return;
+        }
+
+        $hosts = array_values(array_filter([
+            parse_url((string) $this->config('app.url', ''), PHP_URL_HOST),
+            is_array($seo) ? parse_url((string) ($seo['canonicalOrigin'] ?? ''), PHP_URL_HOST) : null,
+        ], 'is_string'));
+        $host = parse_url($url, PHP_URL_HOST);
+
+        if ($hosts !== [] && (! is_string($host) || ! in_array(strtolower($host), array_map('strtolower', $hosts), true))) {
+            $this->add(self::WARN, "Beheerpaneel: {$url} wijst naar een andere host dan APP_URL en canonicalOrigin (" . implode(', ', array_unique($hosts)) . ')', 'De inloglink gaat naar /_fsc/admin-sso op de host van het beheerpaneel; die host moet deze site zijn.');
+
+            return;
+        }
+
+        $this->add(self::OK, "Beheerpaneel: {$url} met handler Content::adminSso()");
     }
 
     /**

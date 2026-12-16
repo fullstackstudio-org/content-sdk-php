@@ -60,6 +60,19 @@ final class Content extends Facade
         self::context()->seo($meta);
     }
 
+    /**
+     * Registers the handler of the one-click login from the FullStack Studio portal into this site's own admin panel (`GET /_fsc/admin-sso`).
+     * Call it once in a service provider's `boot()`. The handler gets the redeemed {@see \FullStackStudio\Content\AdminSsoLogin} and the
+     * request, logs the user in with the site's own auth and returns a response (normally `redirect($login->redirectTo)`); `null` or `false`
+     * shows "no access". The SDK never creates a user or session itself. See AGENTS.md, "Own admin panel of the site".
+     *
+     * @param callable(\FullStackStudio\Content\AdminSsoLogin, \Illuminate\Http\Request): mixed $handler
+     */
+    public static function adminSso(callable $handler): void
+    {
+        app(\FullStackStudio\Content\Laravel\AdminSso\AdminSso::class)->using($handler);
+    }
+
     public static function formRoutes(): void
     {
         ContentServiceProvider::registerFormRoute();
