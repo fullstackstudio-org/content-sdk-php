@@ -1116,6 +1116,67 @@ final class DoctorCommandTest extends LaravelTestCase
         self::assertNull($this->statusOf($this->onlineResults(), 'geverifieerd'));
     }
 
+    /** @param array<string, mixed>|null $members */
+    private function hubWithMembers(?array $members): void
+    {
+        $project = ['name' => 'Voorbeeld', 'defaultLocale' => 'nl', 'locales' => ['nl'], 'modules' => ['pages', 'seo', 'members']];
+        if ($members !== null) {
+            $project['members'] = $members;
+        }
+        $this->hub(['robotsIndex' => true, 'canonicalOrigin' => 'https://example.nl', 'entries' => [['path' => '/']]], ['canonicalOrigin' => 'https://example.nl', 'robotsIndex' => true], 200, $project);
+    }
+
+    public function testOnlineMembersWithoutVerifyUrlIsAFailure(): void
+    {
+        $this->site();
+        $this->hubWithMembers(['requireEmailVerification' => true, 'verifyUrl' => null, 'resetUrl' => null]);
+
+        $results = $this->onlineResults();
+        $this->assertLine($results, Doctor::FAIL, 'Leden: e-mailbevestiging staat aan, maar de Hub heeft geen verifyUrl');
+        $this->assertLine($results, Doctor::FAIL, 'Leden: de Hub heeft geen resetUrl');
+    }
+
+    public function testOnlineMembersWithoutVerificationNeedsNoVerifyUrl(): void
+    {
+        $this->site(static function (Router $router): void {
+            $router->middleware('web')->group(static fn () => $router->get('/reset-password', fn () => 'x'));
+        });
+        $this->hubWithMembers(['requireEmailVerification' => false, 'verifyUrl' => null, 'resetUrl' => 'https://example.nl/reset-password?token={token}']);
+
+        $results = $this->onlineResults();
+        $this->assertLine($results, Doctor::INFO, 'Leden: geen verifyUrl (e-mailbevestiging staat uit)');
+        $this->assertLine($results, Doctor::OK, 'Leden: resetUrl wijst naar een route van deze site');
+        self::assertNull($this->statusOf($results, 'heeft geen'));
+    }
+
+    public function testOnlineMemberLinksMustLandOnAnOwnRouteOfThisSite(): void
+    {
+        $this->site(static function (Router $router): void {
+            $router->middleware('web')->group(static function () use ($router): void {
+                $router->get('/verify-email', fn () => 'x');
+                $router->get('/{path}', fn () => 'page')->where('path', '.*');
+            });
+        });
+        $this->hubWithMembers(['requireEmailVerification' => true, 'verifyUrl' => 'https://example.nl/verify-email?token={token}', 'resetUrl' => 'https://example.nl/wachtwoord?token={token}']);
+
+        $results = $this->onlineResults();
+        $this->assertLine($results, Doctor::OK, 'Leden: verifyUrl wijst naar een route van deze site');
+        $this->assertLine($results, Doctor::WARN, 'Leden: resetUrl https://example.nl/wachtwoord?token={token} komt niet uit op een eigen GET-route');
+
+        $this->hubWithMembers(['requireEmailVerification' => true, 'verifyUrl' => 'https://elders.nl/verify-email?token={token}', 'resetUrl' => 'https://example.nl/verify-email']);
+        $results = $this->onlineResults();
+        $this->assertLine($results, Doctor::WARN, 'Leden: verifyUrl https://elders.nl/verify-email?token={token} wijst naar een andere host');
+        $this->assertLine($results, Doctor::WARN, 'Leden: resetUrl https://example.nl/verify-email bevat geen {token}');
+    }
+
+    public function testOnlineMembersOnAnOlderHubIsInfo(): void
+    {
+        $this->site();
+        $this->hubWithMembers(null);
+
+        $this->assertLine($this->onlineResults(), Doctor::INFO, 'Leden: de Hub geeft de instellingen van de module niet terug');
+    }
+
     public function testOnlineTheUploadLimitIsComparedWithTheHubTicketFileLimit(): void
     {
         $this->site();

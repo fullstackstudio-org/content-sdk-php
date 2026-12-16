@@ -1350,6 +1350,95 @@ final class Doctor
         $this->checkVisitorVerification($project);
         $this->checkUploadLimit($project);
         $this->checkSitemap($seo);
+        $this->checkMembers($project, $seo);
+    }
+
+    /**
+     * The links the Hub puts in its member mails (`members` in the project read, server token, Hub with the members setup). With email
+     * confirmation on and no verifyUrl the Hub refuses every sign-up (409); without resetUrl "forgot password" and the "you already have an
+     * account" mail fail. A link should point at this site (APP_URL or canonicalOrigin) and at a GET route of it. Online only.
+     *
+     * @param array<string, mixed> $project
+     * @param array<string, mixed>|null $seo
+     */
+    private function checkMembers(array $project, ?array $seo): void
+    {
+        if (! in_array('members', (array) ($project['modules'] ?? []), true)) {
+            return;
+        }
+
+        $members = $project['members'] ?? null;
+
+        if (! is_array($members)) {
+            $this->add(self::INFO, 'Leden: de Hub geeft de instellingen van de module niet terug (oudere Hub)', 'Controleer in de Hub (module Leden) dat verifyUrl en resetUrl naar je eigen site wijzen.');
+
+            return;
+        }
+
+        $verifying = ($members['requireEmailVerification'] ?? true) !== false;
+        $links = [
+            'verifyUrl' => is_string($members['verifyUrl'] ?? null) && $members['verifyUrl'] !== '' ? $members['verifyUrl'] : null,
+            'resetUrl' => is_string($members['resetUrl'] ?? null) && $members['resetUrl'] !== '' ? $members['resetUrl'] : null,
+        ];
+
+        if ($links['verifyUrl'] === null) {
+            if ($verifying) {
+                $this->add(self::FAIL, 'Leden: e-mailbevestiging staat aan, maar de Hub heeft geen verifyUrl', 'De Hub weigert dan ELKE registratie (409 conflict). Zet in de Hub, module Leden, verifyUrl op de bevestigingspagina van deze site, bv. https://www.klant.nl/verify-email?token={token}. Zie AGENTS.md, "members".');
+            } else {
+                $this->add(self::INFO, 'Leden: geen verifyUrl (e-mailbevestiging staat uit)');
+            }
+        }
+
+        if ($links['resetUrl'] === null) {
+            $this->add(self::FAIL, 'Leden: de Hub heeft geen resetUrl', '"Wachtwoord vergeten" werkt dan niet, en wie opnieuw registreert krijgt geen herstellink. Zet in de Hub, module Leden, resetUrl op de herstelpagina van deze site, bv. https://www.klant.nl/reset-password?token={token}.');
+        }
+
+        $hosts = array_values(array_filter([
+            parse_url((string) $this->config('app.url', ''), PHP_URL_HOST),
+            is_array($seo) ? parse_url((string) ($seo['canonicalOrigin'] ?? ''), PHP_URL_HOST) : null,
+        ], 'is_string'));
+
+        foreach (array_filter($links) as $key => $url) {
+            $problem = $this->memberLinkProblem($url, $hosts);
+
+            if ($problem !== null) {
+                $this->add(self::WARN, "Leden: {$key} {$url} {$problem}", 'De link in de mail van de Hub moet op een pagina van deze site uitkomen die het token uit de URL leest.');
+            } else {
+                $this->add(self::OK, "Leden: {$key} wijst naar een route van deze site");
+            }
+        }
+    }
+
+    /**
+     * Why a member link from the Hub does not land on this site, or null when it does.
+     *
+     * @param list<string> $hosts
+     */
+    private function memberLinkProblem(string $url, array $hosts): ?string
+    {
+        $parts = parse_url($url);
+
+        if (! is_array($parts) || ($parts['scheme'] ?? '') !== 'https' || ! isset($parts['host'])) {
+            return 'is geen https-adres';
+        }
+
+        if (! str_contains($url, '{token}')) {
+            return 'bevat geen {token}';
+        }
+
+        if ($hosts !== [] && ! in_array(strtolower($parts['host']), array_map('strtolower', $hosts), true)) {
+            return 'wijst naar een andere host dan APP_URL en canonicalOrigin (' . implode(', ', array_unique($hosts)) . ')';
+        }
+
+        $path = str_replace('{token}', 'token', $parts['path'] ?? '/');
+        $route = $this->match('GET', $path === '' ? '/' : $path);
+        $catchAll = $this->match('GET', $this->probePath());
+
+        if ($route === null || ($catchAll !== null && $route->uri() === $catchAll->uri())) {
+            return 'komt niet uit op een eigen GET-route van deze site (alleen de catch-all of niets)';
+        }
+
+        return null;
     }
 
     /**

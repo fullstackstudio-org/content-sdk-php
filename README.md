@@ -111,6 +111,10 @@ header('Location: ' . $payment['payment']['checkoutUrl']); // keep $placed['acce
 
 ### Members: login with two-factor authentication
 
+Before the first sign-up, set `verifyUrl` and `resetUrl` of the Members module in the Hub to pages of your site
+(`https://www.example.nl/verify-email?token={token}`, `https://www.example.nl/reset-password?token={token}`). Email confirmation is on by default:
+without `verifyUrl` the Hub refuses every registration (`409 conflict`). `php artisan fsc:doctor --online` checks both links.
+
 ```php
 $login = $content->members->login(['email' => $email, 'password' => $password], ['clientIp' => $ip]);
 

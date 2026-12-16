@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `fsc:doctor --online` checks the Members module: `FOUT` when email confirmation is on and the Hub has no `verifyUrl` (the Hub then refuses every sign-up with 409, which happened on gammity.com) and when there is no `resetUrl` ("forgot password" fails); `LET OP` when a link is not https, lacks `{token}`, points at another host than `APP_URL`/`canonicalOrigin`, or only reaches the catch-all; `OK` per link that lands on an own GET route; `INFO` on an older Hub that does not return the setup (needs the Hub release that adds `members` to `GET /project` for a server token). AGENTS.md ("members", common mistakes) and the README say to set both links before the first sign-up.
 - Page builder v2, found on the real stack (task 20). Three fixes in `preview.js`, all only in a portal preview:
   - The layouts a block supports were never read: the markup prints `data-fsc-layouts` comma separated (`overlay,image-right,image-left`) and the script split on white space, so every block reported no layouts and the portal hid the layout choice for default views. It now accepts commas and white space (the test fixture had used a space, which hid it).
   - An inline `<style>` between the blocks (`blocks.css`) is no longer swapped for a copy on every refresh when the answer carries a new CSP nonce. The Hub fallback (nonce CSP, new nonce per answer) lost all block CSS after the first edit; a changed inline style now gets the page's own nonce. Signatures are compared without `nonce`.

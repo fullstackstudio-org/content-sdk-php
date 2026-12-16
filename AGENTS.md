@@ -919,6 +919,15 @@ Login, logout, register, password reset and an account page (README "Members"; `
 an httpOnly, Secure, SameSite=Lax cookie, never in a URL or the page. Recognition (`fsi_rec`) is automatic when Intelligence recognition is on
 (section "Member recognition"); add its privacy sentence. Verify: login sets your session cookie (HttpOnly), logout removes it, a wrong password shows an error, no 502.
 
+**Set both mail links in the Hub before anyone signs up.** The Hub mails the confirmation and reset links; it needs to know where they go on
+the site (Hub, project, module Leden, or `set_project_modules`): `verifyUrl` = `https://<site>/<confirm page>?token={token}` and `resetUrl` =
+`https://<site>/<reset page>?token={token}` (https, `{token}` is replaced by the token). Email confirmation (`requireEmailVerification`) is ON by
+default: without `verifyUrl` the Hub refuses EVERY sign-up with `409 conflict` ("no verifyUrl is configured"), for every address; without
+`resetUrl` "forgot password" fails and a second sign-up of an existing member gets no reset link. Build both pages first (they read `token`
+from the query and post it with the password to `verifyEmail` / `resetPassword`), then set the links. `fsc:doctor --online` says `FOUT` when
+one is missing and `LET OP` when one does not land on an own GET route of this site (gammity.com, December 2026: module on with an empty
+config, no member could ever register).
+
 ### Webshop (`products`, `orders`, `payments`, `discounts`, `shipping`, `returns`, `reviews`, `downloads`)
 
 Product list and detail, cart, checkout and a thank-you page (README "Webshop": `cart->applyCode`, `orders->place` with `expectedTotalCents`,
@@ -1006,7 +1015,7 @@ Checks the "Altijd verplicht" items it can see from the app and prints one Dutch
 |---|---|
 | (none) | full check, needs the real env (`FSC_SERVER_TOKEN`, `FSC_WEBHOOK_SECRET`, `APP_KEY`) |
 | `--skip-env` | skip the secret checks (CI, a checkout without `.env`) |
-| `--online` | also call the Hub once: token valid, project name, `Modules aan: ...`, `canonicalOrigin` |
+| `--online` | also call the Hub once: token valid, project name, `Modules aan: ...`, `canonicalOrigin`, and with `members` on: `verifyUrl`/`resetUrl` set and landing on an own route |
 | `--strict` | exit 1 on `LET OP` too |
 
 It checks: env keys and token type, `FSC_API_URL` https, `SESSION_DRIVER` not cookie, `APP_URL` https and `URL::forceScheme('https')` (FOUT in
@@ -1055,6 +1064,7 @@ errors, no 502), then once to a Hub form whose recipients you checked (A9).
 | No `URL::forceScheme('https')` behind the proxy | form hangs on "versturen"; `Location: http://` | A4 |
 | `public/robots.txt` left in place | robots.txt ignores the Hub (a test site gets indexed) | delete it (A6) |
 | Catch-all not last | own routes 404 or show a Hub page | move it to the end (A6) |
+| Module `members` on without `verifyUrl`/`resetUrl` in the Hub | every sign-up refused (409), "forgot password" fails | set both links ("members") |
 | `request()->fullUrl()` in canonical/og:url | `?fscn=` and utm values in canonical and shares | build from the path (A5) |
 | Layout without `<x-content::head />` | no favicon, verification or owner code; dev panel missing | A5 |
 | No cookie banner | heatmaps, replay and owner's marketing code never run | A10 |
