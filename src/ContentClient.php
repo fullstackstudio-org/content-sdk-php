@@ -25,6 +25,7 @@ use FullStackStudio\Content\Modules\Payments;
 use FullStackStudio\Content\Modules\Products;
 use FullStackStudio\Content\Modules\Returns;
 use FullStackStudio\Content\Modules\Reviews;
+use FullStackStudio\Content\Modules\Settings;
 use FullStackStudio\Content\Modules\Shipping;
 use FullStackStudio\Content\Modules\Tickets;
 
@@ -112,6 +113,9 @@ final class ContentClient
     /** Digital products: files and download links. */
     public readonly Downloads $downloads;
 
+    /** The dynamic settings of the site (key = value, filled in by the customer in the portal): `get`, `all`, `has`, `missing`, `define`. */
+    public readonly Settings $settings;
+
     private readonly ModuleContext $context;
 
     private readonly ClientOptions $options;
@@ -155,6 +159,7 @@ final class ContentClient
         $this->faq = new Faq($this->context);
         $this->events = new Events($this->context);
         $this->downloads = new Downloads($this->context);
+        $this->settings = new Settings($this->context);
     }
 
     /** @param array<string, mixed>|ClientOptions $options */
@@ -888,6 +893,21 @@ final class ContentClient
         }
 
         return is_array($data['site'] ?? null) ? $data['site'] : $data;
+    }
+
+    // --- Site settings (dynamic key = value settings) ----------------------------------------------------------------------------
+
+    /**
+     * The effective values of the site settings, key => value (null where there is none). A server token gets every key, secrets in plain
+     * text (keep them on the server); a publishable token only the `public` ones. Cached sealed under `content:settings` (see
+     * {@see Settings}); the webhook event `settings.updated` clears it. Options: `cache => false`, `ttl`, `timeoutMs`.
+     *
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public function getSettings(array $options = []): array
+    {
+        return $this->settings->all($options);
     }
 
     // --- Address lookup (Netherlands, PDOK) ----------------------------------------------------------------------------------------

@@ -273,6 +273,12 @@ return [
     ],
 
     /*
+     * The site settings definitions (`content-settings.json`, read by `php artisan fsc:settings sync` and `fsc:doctor`). Default: `content-settings.json`
+     * in the root of the app; a relative path is relative to the app root.
+     */
+    'settings_file' => env('FSC_SETTINGS_FILE'),
+
+    /*
      * Dutch address autocomplete (`<x-content::address-field>`). The browser asks this site (`path`), the site asks Content with the server token, so
      * no token is exposed. `ip_header`: the header with the visitor IP behind your proxy (Cloudflare: `cf-connecting-ip`), only a header your proxy
      * overwrites; null = the IP Laravel sees. `rate_limit`: requests per visitor IP per minute.

@@ -37,6 +37,20 @@ final class Content extends Facade
         return \FullStackStudio\Content\Laravel\Preview\Preview::isActive();
     }
 
+    /**
+     * One effective site setting (see `ContentClient::$settings`): the value the customer filled in, else the default of the definition,
+     * else `$default`. Secrets come back in plain text: use them on the server only, never in a view or a log. Never throws: when the Hub
+     * cannot be read (outage, 404, a token without access) it gives the last known copy, else `$default`.
+     */
+    public static function setting(string $key, mixed $default = null): mixed
+    {
+        try {
+            return app(ContentClient::class)->settings->get($key, $default);
+        } catch (\Throwable) {
+            return $default;
+        }
+    }
+
     /** The request scoped context of the out of the box site (resolved resource, status, meta overrides). */
     public static function context(): PageContext
     {

@@ -129,6 +129,7 @@ final class Events
         'appointment.rescheduled',
         'appointment.no_show',
         'appointment.no_show_undone',
+        'settings.updated',
         'webhook.test',
     ];
 }

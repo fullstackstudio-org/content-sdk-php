@@ -37,6 +37,7 @@ final class AgentsBlock
             '- Legal texts (privacy statement, terms, cookie statement) exist only as documents of the Hub legal module: never hard-code them.',
             '- Forms go through `<x-content::form>` and Content. The site sends no mail and has no SMTP.',
             '- Do not build your own cache or webhook handling: the SDK caches reads under tags and `POST /content/webhook` clears them.',
+            '- Values the customer fills in (API keys, opening hours, texts, links) are site settings: define them in `content-settings.json`, run `php artisan fsc:settings sync` and read them with `Content::setting(\'key\')`. A secret setting never goes into a view, a log or the browser.',
             '',
             'Managed by `php artisan fsc:agents`. This block is overwritten on every run; put your own notes outside the markers.',
             self::END,

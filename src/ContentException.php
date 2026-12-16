@@ -25,6 +25,8 @@ class ContentException extends RuntimeException
         private readonly ?string $requestId = null,
         private readonly ?int $retryAfter = null,
         ?Throwable $previous = null,
+        /** @var list<string> keys the Hub names in the error (`error.keys`, e.g. on `would_clear`) */
+        private readonly array $keys = [],
     ) {
         parent::__construct($message, $status, $previous);
     }
@@ -51,6 +53,12 @@ class ContentException extends RuntimeException
     public function retryAfter(): ?int
     {
         return $this->retryAfter;
+    }
+
+    /** Keys the Hub names in the error (`error.keys`): the settings that `would_clear` refuses to wipe. Empty otherwise. @return list<string> */
+    public function keys(): array
+    {
+        return $this->keys;
     }
 
     public function isNotFound(): bool

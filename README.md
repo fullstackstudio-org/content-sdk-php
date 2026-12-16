@@ -89,6 +89,7 @@ API, results are the same arrays the JS SDK returns (single objects unwrapped, l
 | `$content->legal` | legal documents: the version in force, PDFs, proof of acceptance; with a server token `documents` (versions and publishing) |
 | `$content->chat` | the chatbot: `config`, `open`, `send`, `get`, `feedback`, `verifyRequest`/`verifyConfirm`, `close`; `list` with a server token |
 | `$content->admin` | write routes of articles, categories, pages, redirects, SEO, media, webhooks |
+| `$content->settings` | the dynamic site settings (key = value, filled in by the customer): `all`, `get`, `has`, `missing`, `define`; `Settings::hoursLines()` (no module, see below) |
 
 Reads that the JS SDK tags for its cache (products, product categories, appointment services, FAQ, legal) are cached the same way here; writes,
 orders, members, payments and everything with a personal token are never cached. Binary results (invoice PDF, ticket attachment, legal PDF,
@@ -204,6 +205,28 @@ $cache->invalidateTags(Tags::forEvent($result->event));
 
 Verification is constant-time, accepts a timestamp within 5 minutes (`$tolerance`), and tries every `v1=` (secret rotation).
 `WebhookVerifier::sign()` computes the header for tests. `Events::ALL` lists the event types.
+
+## Site settings (no module)
+
+Key = value settings that the builder defines in code and the customer fills in in the portal: API keys, texts, opening hours, links. Types: `text`, `textarea`,
+`number`, `boolean`, `select`, `date`, `time`, `url`, `email`, `phone`, `color`, `hours`; a field can be `secret` (encrypted, never readable in the portal) or `public`
+(readable with a publishable token). No module. A server token reads the non-secret values; secrets need the scope `settings:read`, and `define()` / `fsc:settings sync`
+needs `settings:define` (new server tokens have both).
+
+```php
+$content->getSettings();                         // ['site_name' => 'Bakkerij', 'phone' => null, ...]
+$content->settings->get('phone', '020 000 0000'); // the customer's value, else the definition's default, else this fallback
+$content->settings->has('banner');               // a value that is not null
+$content->settings->missing();                   // required keys without a value
+$content->settings->define([['key' => 'phone', 'title' => 'Telefoon', 'type' => 'phone']], prune: false, dryRun: false); // server token
+Settings::hoursLines($content->settings->get('opening_hours', []), 'nl'); // ['Maandag 09:00 - 17:00', ..., 'Zondag gesloten']
+```
+
+The answer is cached under `content:settings` and cleared by the webhook event `settings.updated`. It can hold decrypted secrets, so the cache item is sealed with AES-256-GCM
+under a key derived from the token (a cache file without the token is unreadable); keep secrets on the server. Laravel: `Content::setting('key', $default)`, the definitions
+file `content-settings.json` and `php artisan fsc:settings sync [--dry-run] [--prune] [--allow-clear] [--file=]` (run it in the entrypoint after `config:cache`, as `php artisan fsc:settings sync || true`);
+A sync that would wipe a filled-in value (`wouldClear`) refuses with exit 1 unless `--allow-clear` (never in the entrypoint). `Content::setting()` never throws; during a Hub outage the
+SDK answers from a sealed copy of the last successful read (30 days). `php artisan fsc:doctor` checks the file, and with `--online` warns about required settings that are still empty and about missing scopes. Details: `AGENTS.md` ("Site settings").
 
 ## Laravel (11, 12 and 13)
 

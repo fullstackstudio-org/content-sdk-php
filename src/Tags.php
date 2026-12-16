@@ -21,6 +21,7 @@ namespace FullStackStudio\Content;
  *   seo                        content:seo
  *   sitemap                    content:sitemap
  *   site standards             content:site
+ *   site settings              content:settings
  *   events (list and detail, only when read with `cache => true`)  content:events
  *   products / product / product categories / appointment services / faq / legal: see the constants below.
  */
@@ -42,6 +43,7 @@ final class Tags
     public const ANALYTICS = 'content:analytics';
     public const SITE = 'content:site';
     public const EVENTS = 'content:events';
+    public const SETTINGS = 'content:settings';
 
     /** Tags are case-insensitive: slugs and UUIDs are in the API too. */
     private static function key(string $value): string
@@ -131,6 +133,8 @@ final class Tags
             $add([self::REDIRECTS]);
         } elseif ($type === 'site.updated') {
             $add([self::SITE]);
+        } elseif ($type === 'settings.updated') {
+            $add([self::SETTINGS]);
         } elseif ($type === 'seo.updated') {
             $add([self::SEO, self::SITEMAP]);
         } elseif (str_starts_with($type, 'legal.document.') || $type === 'legal.version.published') {

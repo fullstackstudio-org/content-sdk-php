@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace FullStackStudio\Content\Laravel;
 
 use FullStackStudio\Content\Cache\ContentCache;
+use FullStackStudio\Content\ContentClient;
 use FullStackStudio\Content\Laravel\Events\ContentWebhookReceived;
 use FullStackStudio\Content\Tags;
 use FullStackStudio\Content\Webhooks\VerifyResult;
@@ -63,6 +64,11 @@ final class WebhookController
             if (in_array(Tags::SITE, $tags, true)) {
                 // A paused lookup (module was off, or an outage) must not hide the new site standards.
                 SiteSettings::forgetPause();
+            }
+
+            if (in_array(Tags::SETTINGS, $tags, true) && app()->bound(ContentClient::class)) {
+                // The tag is cleared above; this instance may also hold the settings in memory (a long running worker).
+                app(ContentClient::class)->settings->forgetMemo();
             }
 
             $events->dispatch(new ContentWebhookReceived($event, $tags));

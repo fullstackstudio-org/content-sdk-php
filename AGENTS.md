@@ -1232,6 +1232,83 @@ Nothing to build: `<x-content::head />` (A5) reads them, and the sitemap, robots
 and the article path template is the URL scheme you want (the package serves articles on it). Verify: `fsc:doctor --online` line `canonicalOrigin`; `curl -s https://<site>/ | grep -E
 'og:title|rel="canonical"|application/ld\+json'`.
 
+### Site settings (no module, any site that needs values the customer fills in)
+
+Use this when the site needs a value that is not content and changes without a deploy: an API key (Google Maps, a form service), a phone number, opening
+hours, a banner text, a link. The builder **defines** the settings in code; the customer **fills them in** in the FullStack Studio portal. There is no module
+and no scope: any server token of the project works, and a project without definitions shows nothing.
+
+1. **Define** them in `content-settings.json` in the root of the site (in git, next to the code that uses the keys):
+
+   ```json
+   {
+     "settings": [
+       { "key": "opening_hours", "title": "Openingstijden", "type": "hours", "group": "Contact", "sortOrder": 10, "public": true },
+       { "key": "contact_phone", "title": "Telefoonnummer", "description": "Wordt in de footer getoond.", "type": "phone", "required": true },
+       { "key": "banner_text", "title": "Actiebanner", "type": "text", "config": { "maxLength": 120 }, "default": "" },
+       { "key": "layout", "title": "Opmaak", "type": "select", "config": { "options": [{ "value": "light", "label": "Licht" }, { "value": "dark", "label": "Donker" }] }, "default": "light" },
+       { "key": "maps_api_key", "title": "Google Maps-sleutel", "type": "text", "secret": true, "required": true }
+     ]
+   }
+   ```
+
+   Fields: `key` (`^[a-z][a-z0-9_]{0,63}$`, unique), `title` (1 to 120), `type` (`text`, `textarea`, `number`, `boolean`, `select`, `date`, `time`, `url`, `email`,
+   `phone`, `color`, `hours`), and optional `description` (500), `config`, `required`, `default`, `group` (60), `sortOrder` (-10000 to 10000), `secret`, `public`.
+   Type config: `text`/`textarea` `maxLength`; `number` `min`, `max`, `integer`; `select` `options` (`[{ "value", "label" }]`, 1 to 100, values unique). No regex.
+   A **secret** is stored encrypted and can never be read back in the portal; only `text`, `textarea` and `url` can be secret, it has no default and can never be
+   `public`. `public: true` lets a publishable token read it; a server token reads everything. At most 200 definitions per project.
+
+2. **Synchronise** them: `php artisan fsc:settings sync` (`--dry-run` shows what would change, `--prune` also removes definitions, and their values, that are no
+   longer in the file, and asks for confirmation unless `--force` or `--no-interaction`; `--file=` or `FSC_SETTINGS_FILE` / `content.settings_file` use another
+   path). Syncing is additive by default and idempotent. Changing `secret` clears the stored value; changing `type` or the options clears it only when it is no longer valid
+   (listed as `Waarde gewist`). A real sync first does a dry run: when the customer would lose a filled-in value (`wouldClear`: type, secret, options, `maxLength` or `min`/`max` changed,
+   or `--prune` of a setting that has a value) it writes **nothing**, names the keys and exits 1. Only a conscious run with `php artisan fsc:settings sync --allow-clear` goes through;
+   **never put `--allow-clear` in the entrypoint**. The keys `constructor`, `prototype` and `__proto__` are refused, and a number (`min`, `max`, `default`) may not exceed 2^53.
+   Run it yourself while developing, and in the entrypoint of the image **after** `config:cache`, soft-failing so a Hub outage never blocks the start:
+
+   ```sh
+   php artisan config:cache
+   php artisan fsc:settings sync || true
+   ```
+
+   The command exits 1 when the file is invalid or the Hub is unreachable (a warning, nothing changes); no file is a message and exit 0.
+
+3. **Read** them on the server:
+
+   ```php
+   use FullStackStudio\Content\Laravel\Facades\Content;
+   use FullStackStudio\Content\Modules\Settings;
+
+   $phone = Content::setting('contact_phone', '');              // effective value: the customer's value, else the default, else $default
+   $all = $content->settings->all();                            // key => value, null where there is none
+   $content->settings->has('banner_text');                      // a value that is not null
+   $content->settings->missing();                               // required keys without a value yet
+   $lines = Settings::hoursLines(Content::setting('opening_hours') ?? [], app()->getLocale());  // ['Maandag 09:00 - 17:00, 18:00 - 21:00', ..., 'Zondag gesloten']
+   ```
+
+   `hours` values are `{ "mo": [{ "from": "09:00", "to": "17:00" }], ..., "su": [] }` (`mo tu we th fr sa su`, at most 3 blocks per day); `hoursLines()` turns them into one
+   display line per day (`nl`, or `en`) and gives `[]` for anything that is not that shape. `Content::setting()` never throws (it gives the last known value or `$default`);
+   `$content->settings->all()/get()` throw a `ContentException` only for 401, 403 and 429 (token, scope, rate limit), not for an outage.
+
+Rules:
+
+- **Secrets stay on the server.** A secret comes back in plain text to a server token. Never put one in a view, a JSON response, a log line, an exception message or the
+  browser; use it in a server-side call. Ask for a public setting (`public: true`, not secret) when the browser needs the value.
+- Reads are cached under the tag `content:settings` and cleared by the webhook event `settings.updated` (A8), so a change in the portal shows within seconds. The cache item is
+  sealed with AES-256-GCM under a key derived from the token, so a cache file without the token reveals nothing. Do not copy the answer into your own cache.
+- The keys are part of your code: keep `content-settings.json` and the code that reads the keys in one commit. A required key the customer has not filled in yet is normal after
+  a launch: the site must work with the default or `null` (`php artisan fsc:doctor --online` lists them as `LET OP`).
+- Use `Content::setting()` / `$content->settings`, not a self-made `file_get_contents` of the JSON file: the file holds definitions, never values.
+- **Scopes.** The server token needs `settings:read` to read secrets and `settings:define` to run `fsc:settings sync`. New server tokens have both by default; without
+  `settings:read` the site only reads the non-secret values (secret keys are absent from the answer, also from `missing`), and without `settings:define` the sync fails with
+  `insufficient_scope` (give the token the scope in the portal). A publishable token only reads the `public` fields.
+- **Outage.** Every successful read also stores a second sealed copy (own cache key, 30 days, not cleared by `settings.updated`). When the Hub does not answer (network error,
+  timeout, 5xx) or has no settings route yet (404), the SDK returns that last known copy, and empty settings without one: a Hub outage never breaks a page. It logs one line per five
+  minutes (error code only, never a value). 401, 403 and 429 still throw a `ContentException`. `cache => false` skips the copy (a deliberate live read).
+
+Verify: `php artisan fsc:settings sync --dry-run` lists nothing unexpected; `php artisan fsc:doctor` is `OK content-settings.json is geldig`; `--online` shows no `LET OP` about
+keys the Hub does not know ("draai `php artisan fsc:settings sync`").
+
 ### `pages`
 
 Nothing to build: every Hub page opens at its path through the package's content route, in the layout of A5, the blocks inside `content.auto.wrap` (A6, A18).
@@ -1627,6 +1704,9 @@ Checks the "Altijd verplicht" items it can see from the app and prints one Dutch
 | `--skip-env` | skip the secret checks (CI, a checkout without `.env`) |
 | `--online` | also call the Hub once: token valid, project name, `Modules aan: ...`, `canonicalOrigin`, and with `members` on: `verifyUrl`/`resetUrl` set and landing on an own route; the admin panel of the site (`adminPanel` in the Hub vs `Content::adminSso()`) |
 | `--strict` | exit 1 on `LET OP` too |
+
+Site settings: when `content-settings.json` exists it must be valid (`FOUT` otherwise); with `--online`, a `LET OP` per required setting that has no value yet, one for keys in the file that the Hub does not know (run `php artisan fsc:settings sync`), one for secret
+keys that are missing from the answer or a sync that gets `insufficient_scope` (the server token lacks `settings:read` / `settings:define`), and one for a sync that would wipe filled-in values (`wouldClear`).
 
 It checks: env keys and token type, `FSC_API_URL` https, `SESSION_DRIVER` not cookie, `APP_URL` https, the section "Automatisch" (per feature `OK ... automatisch (SDK)`,
 `INFO ... eigen route wint` or `INFO ... uit`; `FOUT` when a feature is neither automatic nor built by hand, or when `/` still renders the Laravel `welcome` view; `LET OP` for two cookie

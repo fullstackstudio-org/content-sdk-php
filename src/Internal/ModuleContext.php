@@ -136,6 +136,27 @@ final class ModuleContext
         return $this->options->cache;
     }
 
+    /** The default cache lifetime in seconds of the client. @internal */
+    public function cacheTtl(): int
+    {
+        return $this->options->cacheTtl;
+    }
+
+    /** Identifies base URL and token in a cache key without revealing the token (the same fingerprint `execute()` uses). @internal */
+    public function cacheFingerprint(): string
+    {
+        return sha1($this->baseUrl . '|' . sha1($this->token));
+    }
+
+    /**
+     * A 32 byte key derived from the token, for encrypting cache items that hold secrets (the settings). One way: the token
+     * itself never leaves this class. Whoever reads a cache file without the token cannot read the item. @internal
+     */
+    public function secretCacheKey(): string
+    {
+        return hash_hmac('sha256', 'fsc-settings-cache', $this->token, true);
+    }
+
     /** URL-encodes one path segment (`encodeURIComponent`). */
     public static function seg(string|int $value): string
     {
@@ -309,12 +330,18 @@ final class ModuleContext
                 }
             }
 
+            $keys = is_array($decoded) && is_array($decoded['error'] ?? null) && is_array($decoded['error']['keys'] ?? null)
+                ? array_values(array_filter($decoded['error']['keys'], 'is_string'))
+                : [];
+
             throw new ContentException(
                 $response->status,
                 $code,
                 $message,
                 $requestId,
                 $retryAfter !== null && is_numeric($retryAfter) && (int) $retryAfter > 0 ? (int) $retryAfter : null,
+                null,
+                $keys,
             );
         }
 

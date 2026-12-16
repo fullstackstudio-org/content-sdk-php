@@ -74,6 +74,7 @@ final class Doctor
         $this->section(fn () => $this->checkPublicFiles());
         $this->section(fn () => $this->checkSecrets());
         $this->section(fn () => $this->checkConfigCacheable());
+        $this->section(fn () => $this->checkSettingsFile());
 
         if ($online) {
             $this->section(fn () => $this->checkOnline());
@@ -1669,6 +1670,119 @@ final class Doctor
         $this->checkSitemap($seo);
         $this->checkMembers($project, $seo);
         $this->checkAdminPanel($project, $seo);
+        $this->section(fn () => $this->checkSettingsOnline($client));
+    }
+
+    // --- Site settings (content-settings.json) -------------------------------------------------------------------------------
+
+    private function settingsFilePath(): string
+    {
+        return SettingsFile::path($this->app->basePath(), null, (string) $this->config('content.settings_file'));
+    }
+
+    /** Offline: when the site has a definitions file, it must be readable and valid. No file is fine (the site has no settings). */
+    private function checkSettingsFile(): void
+    {
+        $path = $this->settingsFilePath();
+
+        if (! is_file($path)) {
+            return;
+        }
+
+        $name = basename($path);
+        $loaded = SettingsFile::load($path);
+
+        if ($loaded['errors'] !== []) {
+            $this->add(self::FAIL, "{$name} is niet geldig", implode(' ', array_slice($loaded['errors'], 0, 3)) . (count($loaded['errors']) > 3 ? ' (en ' . (count($loaded['errors']) - 3) . ' meer; draai php artisan fsc:settings sync --dry-run)' : ''));
+
+            return;
+        }
+
+        $this->add(self::OK, "{$name} is geldig (" . count($loaded['definitions']) . ' instellingen)');
+    }
+
+    /** Online: required settings that are still empty, and keys of the file that the Hub does not know yet. */
+    private function checkSettingsOnline(ContentClient $client): void
+    {
+        $path = $this->settingsFilePath();
+        $hasFile = is_file($path);
+
+        try {
+            $snapshot = $client->settings->snapshot(['cache' => false]);
+            $remote = $snapshot['settings'];
+            $missing = $snapshot['missing'];
+        } catch (ContentException $e) {
+            if ($hasFile) {
+                $this->add(self::WARN, 'Instellingen niet leesbaar (' . $e->errorCode() . ')', 'Controleer of de Hub deze functie al heeft en of de token geldig is.');
+            }
+
+            return;
+        }
+
+        foreach ($missing as $key) {
+            $this->add(self::WARN, "Verplichte instelling {$key} is nog leeg", 'De klant vult die in het portaal in; tot die tijd valt de site terug op de standaardwaarde of null.');
+        }
+
+        if ($hasFile) {
+            $loaded = SettingsFile::load($path);
+            $secrets = [];
+            $keys = [];
+
+            foreach ($loaded['definitions'] as $definition) {
+                $key = (string) ($definition['key'] ?? '');
+
+                if ($key === '') {
+                    continue;
+                }
+
+                $keys[] = $key;
+
+                if (($definition['secret'] ?? false) === true) {
+                    $secrets[] = $key;
+                }
+            }
+
+            // A secret that the Hub does not list is either not defined yet or hidden from this token (no `settings:read` scope).
+            $hiddenSecrets = array_values(array_filter($secrets, static fn (string $key): bool => ! array_key_exists($key, $remote)));
+            $unknown = array_values(array_filter($keys, static fn (string $key): bool => ! array_key_exists($key, $remote) && ! in_array($key, $hiddenSecrets, true)));
+
+            if ($hiddenSecrets !== []) {
+                $this->add(self::WARN, 'Geheime instellingen uit ' . basename($path) . ' ontbreken in het antwoord van de Hub: ' . implode(', ', $hiddenSecrets), 'Het servertoken mist waarschijnlijk de scope settings:read: zonder die scope leest de site alleen de niet-geheime waarden. Geef het token de scope in het portaal (nieuwe servertokens hebben hem standaard), of draai php artisan fsc:settings sync als de definitie nog ontbreekt.');
+            }
+
+            if ($unknown !== []) {
+                $this->add(self::WARN, basename($path) . ' heeft instellingen die de Hub nog niet kent: ' . implode(', ', $unknown), 'Draai php artisan fsc:settings sync (in het entrypoint, na config:cache).');
+            } elseif ($loaded['errors'] === [] && $hiddenSecrets === []) {
+                $this->add(self::OK, 'Alle instellingen uit ' . basename($path) . ' staan in de Hub');
+            }
+
+            if ($loaded['errors'] === [] && $loaded['definitions'] !== []) {
+                $this->checkSettingsSyncDryRun($client, $loaded['definitions']);
+            }
+        }
+    }
+
+    /**
+     * Online: a dry run of the sync (changes nothing). A token without `settings:define` cannot sync, and a sync that would wipe filled-in
+     * values is worth a warning before the entrypoint runs it.
+     *
+     * @param list<array<string, mixed>> $definitions
+     */
+    private function checkSettingsSyncDryRun(ContentClient $client, array $definitions): void
+    {
+        try {
+            $preview = $client->settings->define($definitions, false, true);
+        } catch (ContentException $e) {
+            if ($e->errorCode() === 'insufficient_scope') {
+                $this->add(self::WARN, 'Het servertoken mag de instellingen niet synchroniseren (insufficient_scope)', 'fsc:settings sync heeft de scope settings:define nodig (nieuwe servertokens hebben hem standaard; een ouder token moet hem krijgen in het portaal). Zonder die scope blijven de definities in de Hub staan zoals ze zijn.');
+            }
+
+            return;
+        }
+
+        if ($preview['wouldClear'] !== []) {
+            $this->add(self::WARN, 'fsc:settings sync zou de ingevulde waarde wissen van: ' . implode(', ', $preview['wouldClear']), 'De sync weigert dat zolang je geen --allow-clear meegeeft (nooit in het entrypoint). Controleer of de definitie zo bedoeld is.');
+        }
     }
 
     /**

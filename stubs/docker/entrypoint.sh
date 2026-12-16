@@ -29,6 +29,8 @@ printf 'client_max_body_size %sm;\n' "$UPLOAD_MB" > /tmp/nginx-upload.conf
 php artisan config:cache
 php artisan route:cache
 php artisan view:cache
+# Site settings: push the definitions of content-settings.json to the Hub (additive). Never blocks the start.
+php artisan fsc:settings sync --no-interaction || echo "fsc:settings sync failed; the site keeps running with the settings the Hub already has" >&2
 
 php-fpm -d upload_max_filesize="${UPLOAD_MB}M" -d post_max_size="${UPLOAD_MB}M" -d memory_limit="${MEMORY_MB}M" &
 FPM=$!
