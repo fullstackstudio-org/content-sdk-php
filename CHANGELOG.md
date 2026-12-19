@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.34.1 (unreleased)
+## 0.34.1 (2026-12-19)
 
 - `VersionedTagCache`: a read no longer writes the tag version it just read back to the store. An invalidation (webhook) that landed between that read and that write was undone, so a site could keep the old content until the TTL (an hour by default). A version now lives 30 days from its creation instead of being refreshed on every read; after that one extra miss. It also saves one cache write per tag on every read.
 
