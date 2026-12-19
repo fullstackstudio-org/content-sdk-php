@@ -6,6 +6,7 @@ namespace FullStackStudio\Content\Tests\Unit;
 
 use FullStackStudio\Content\Cache\ArrayStore;
 use FullStackStudio\Content\Cache\Psr16Store;
+use FullStackStudio\Content\Cache\Store;
 use FullStackStudio\Content\Cache\VersionedTagCache;
 use FullStackStudio\Content\ContentClient;
 use FullStackStudio\Content\Tags;
@@ -160,6 +161,42 @@ final class CacheTest extends TestCase
         self::assertSame(['v' => 2], $cache->remember('k', ['t'], 60, $compute));
         self::assertSame(['v' => 1], $cache->remember('other', ['u'], 60, fn () => ['v' => 1]));
         self::assertNotEmpty($psr->items);
+    }
+
+    public function testAnInvalidationDuringAReadIsNotUndone(): void
+    {
+        // A webhook that lands right after another request read the tag version: the read must not put the old version back.
+        $store = new class () implements Store {
+            /** @var array<string, mixed> */
+            public array $items = [];
+
+            public ?\Closure $afterGet = null;
+
+            public function get(string $key): mixed
+            {
+                $value = $this->items[$key] ?? null;
+
+                if ($this->afterGet !== null && str_contains($key, ':tagv:')) {
+                    $hook = $this->afterGet;
+                    $this->afterGet = null;
+                    $hook();
+                }
+
+                return $value;
+            }
+
+            public function put(string $key, mixed $value, int $ttlSeconds): void
+            {
+                $this->items[$key] = $value;
+            }
+        };
+        $cache = new VersionedTagCache($store);
+        self::assertSame('old', $cache->remember('k', ['t'], 60, static fn (): string => 'old'));
+
+        $store->afterGet = static fn () => $cache->invalidateTags(['t']);
+        $cache->remember('k', ['t'], 60, static fn (): string => 'unused');
+
+        self::assertSame('new', $cache->remember('k', ['t'], 60, static fn (): string => 'new'));
     }
 
     public function testFalseyValuesAreCachedToo(): void
