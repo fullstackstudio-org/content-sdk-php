@@ -274,14 +274,25 @@ final class ModuleContext
         $params = [];
 
         foreach ($query as $name => $value) {
+            if (is_array($value)) {
+                // A list is a repeated parameter (`category=a&category=b`), not `category[0]=a`: the Hub reads it that way.
+                foreach ($value as $item) {
+                    if (is_scalar($item) && $item !== '') {
+                        $params[] = urlencode((string) $name) . '=' . urlencode(is_bool($item) ? ($item ? 'true' : 'false') : (string) $item);
+                    }
+                }
+
+                continue;
+            }
+
             if ($value === null || $value === '') {
                 continue;
             }
 
-            $params[$name] = is_bool($value) ? ($value ? 'true' : 'false') : (string) $value;
+            $params[] = urlencode((string) $name) . '=' . urlencode(is_bool($value) ? ($value ? 'true' : 'false') : (string) $value);
         }
 
-        return $params === [] ? '' : '?' . http_build_query($params);
+        return $params === [] ? '' : '?' . implode('&', $params);
     }
 
     /** @param array<string, mixed> $spec */

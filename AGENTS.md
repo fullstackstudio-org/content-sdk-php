@@ -462,6 +462,7 @@ The provider registers these itself; do not copy, wrap or block them:
 | Analytics proxy and native collector | `/_fsc/a/*` | no session, no CSRF; do not put auth or a CDN cache on `/_fsc/a/api/*` and `/_fsc/a/e` |
 | Error reporter and tunnel | `/_fsc/e/reporter.js`, `POST /_fsc/e/envelope` | also reports backend exceptions through Laravel's handler; do not add `sentry/sentry-laravel` |
 | Address autocomplete | `/_fsc/address/*` | for `<x-content::address-field>` |
+| Product search | `/_fsc/products/*` | for `<x-content::product-search>` (needs the modules `products` and `search`) |
 | Dev panel | `?fsc_devmode=1`, `/_fsc/d/*` | off for everybody; a CDN that caches HTML must bypass it for the cookie `fsc_devmode=1` |
 | Response headers | global middleware `ContentResponseHeaders` | `Link: <Hub origin>; rel=preconnect` and `X-FSC-SDK` on successful HTML pages; nothing to do, an existing `Link` header is kept |
 | Newsletter click links | global middleware `NewsletterClickLink` | never read, strip or store `?fscn=` yourself |
@@ -1474,7 +1475,7 @@ config, no member could ever register).
 Product list and detail, cart, checkout and a thank-you page (README "Webshop": `cart->applyCode`, `orders->place` with `expectedTotalCents`,
 `payments->startForOrder`, redirect to `payment.checkoutUrl`; keep `accessToken` out of URLs). With `analytics` on, place the conversion markers:
 `<x-content::begin-checkout>` on the checkout page and `<x-content::purchase :order="$order" />` on the thank-you page ("Conversion events").
-Optional "Misschien ook interessant": `$content->products->recommendedProducts($pid, 4)` ("Recommended products"). The page builder block
+Product search with filters (search field with a list while typing, results page with categories, price, stock, offers and specifications): "Product search". Optional "Misschien ook interessant": `$content->products->recommendedProducts($pid, 4)` ("Recommended products"). The page builder block
 `productList` links to `content.links.product` or the Hub's product path: keep that route working. Verify: a test order in a test
 project reaches the payment provider's test checkout; the thank-you page fires `purchase` once.
 
@@ -1999,6 +2000,113 @@ result when PDOK is down (fail-soft); only invalid input (query under 3 or over 
 personal data: do not log queries or results. Put `FSC_IP_HEADER` right behind your proxy so the per-visitor limits work. The script and styles are separate
 requests from your own domain (CSP `'self'`); add your nonce with `nonce="..."` if you use one.
 
+### Product search (modules `products` and `search`, 0.35.0)
+
+Needs the Hub release with `GET /api/v1/products/search` (Meilisearch with a database fallback; `docs/api-v1.md`). Any token works (scope `products:read`). Two parts: a search
+field with a list while typing, and a results page you own. Without the new Hub route (404) the field stays a plain form and the list never shows.
+
+```blade
+{{-- in the header: a real <form method="get"> to your results page; works without JavaScript --}}
+<x-content::product-search action="/zoeken" />
+```
+
+With JavaScript a list drops down below the field while the visitor types (120 ms debounce, the previous request is aborted, answers in the wrong order are ignored): up to
+three matching categories (a link to `/zoeken?q=...&category=slug`), the products (photo, name with the typed part marked, one line of description, price in the language of the
+page with "from" for several prices, compare-at price struck through, discount percentage, "Out of stock") and "All results (n)". It is an accessible combobox (arrow keys,
+Enter, Escape, `aria-live` count, touch targets of 44 px, fine on 390 px wide, no layout jump). Filters do not belong in this field: they live on the results page.
+Attributes: `action` (the results page, default `/zoeken`), `name` (query parameter and field name, default `q`), `value` (default: the request's `name`), `locale` (texts and
+prices; default the content language, the page, the app), `:labels="[...]"` (`label`, `placeholder`, `submit`, `allResults`, `results`, `noResults`, `from`, `outOfStock`,
+`was`), `placeholder`, `categoryParam` (the results page's category parameter, default `category`), `:limit="6"` (1 to 8), `:styles="false"`, `id`, `nonce`. The browser asks your own
+`GET /_fsc/products/search?q=&limit=&locale=&category=` (`content.product_search.*`, no session or cookies, rate limit `content.product_search.rate_limit` per visitor IP per minute,
+`FSC_PRODUCT_SEARCH_ENABLED=false` removes the routes); that route asks the Hub with the server token and `suggest=1`, forwards the visitor IP, and hands back only what the field
+draws (never variants, stock, ids of categories, tokens). A Hub failure or the Hub-unreachable cooldown (`HubCooldown`) answers an empty list; a project without the two modules
+answers `{"enabled": false}` and the script switches itself off for that page. Server text is only ever put in the page with `textContent`, links only when they are a path on
+your site or an http(s) URL. Nothing about a query is logged.
+
+Style: calm and overridable. `.fsc-psearch*` and `.fsc-product-result*` in `/_fsc/products/field.css`; variables `--fsc-psearch-accent`, `-border`, `-radius`, `-bg`, `-fg`, `-muted`,
+`-max-height`, `-min-width` and `--fsc-product-result-image` (3rem), `-lines` (lines of description), `-accent`. The colours are the system colours `Canvas`/`CanvasText`, so the
+list is dark only when your page sets `color-scheme: dark`; no dark mode is forced. CSP: the script and styles are separate requests from your own domain (add your nonce with `nonce="..."`).
+
+**Results page** (not an automatic route: it is your page, with your layout). One product line is `<x-content::product-result :product="$product" highlight="{{ $q }}" />` (an `<article>`
+with the same markup as the list; put it in your own `<ul>` or grid; `:locale`, `:labels`; it renders nothing for a product without a name or usable link; add
+`--fsc-product-result-lines: 2` for a longer description). Load the stylesheet once on pages without the field: `<link rel="stylesheet" href="{{ route('content.products.styles') }}">`.
+
+```php
+// routes/web.php: /zoeken?q=ryzen&category[]=processors&specs[Merk][]=AMD&specs[Socket][]=AM5&min=100&max=500&inStock=1&onSale=1&sort=price_asc&page=2
+Route::get('/zoeken', function (Request $request, ContentClient $content) {
+    $text = static fn (mixed $value): ?string => is_string($value) && trim($value) !== '' ? mb_substr(trim($value), 0, 100) : null;
+    $texts = static fn (mixed $value): array => array_slice(array_values(array_filter(array_map($text, (array) $value))), 0, 20);
+    $specs = [];
+
+    foreach (array_slice((array) $request->query('specs', []), 0, 10, true) as $label => $values) {
+        if (is_string($label) && $texts($values) !== []) {
+            $specs[$label] = array_slice($texts($values), 0, 5);                      // same label = OR, different labels = AND
+        }
+    }
+
+    $limit = 24;
+    $page = max(1, (int) $request->query('page', 1));
+    $result = ['products' => [], 'total' => 0, 'facets' => null];
+
+    try {
+        $result = $content->products->search([
+            'q' => $text($request->query('q')),
+            'category' => $texts($request->query('category')),
+            'specs' => $specs,
+            'minPriceCents' => is_numeric($request->query('min')) ? (int) round((float) $request->query('min') * 100) : null,
+            'maxPriceCents' => is_numeric($request->query('max')) ? (int) round((float) $request->query('max') * 100) : null,
+            'inStock' => $request->boolean('inStock'),
+            'onSale' => $request->boolean('onSale'),
+            'sort' => in_array($request->query('sort'), ['relevance', 'price_asc', 'price_desc', 'newest', 'name'], true) ? $request->query('sort') : null,
+            'limit' => $limit,
+            'offset' => min(1000, ($page - 1) * $limit),
+            'facets' => true,
+        ], ['clientIp' => $request->ip()]);                                            // the Hub rate limits per visitor
+    } catch (\FullStackStudio\Content\ContentException $e) {
+        // 400 = an invalid filter, 404 = the Hub has no product search yet: show the page without results rather than an error.
+    }
+
+    return view('search', ['q' => (string) $request->query('q', ''), 'result' => $result, 'page' => $page, 'pages' => (int) ceil(min($result['total'], 1000 + $limit) / $limit)]);
+});
+```
+
+```blade
+{{-- resources/views/search.blade.php --}}
+<x-content::product-search action="/zoeken" />
+<form method="get" action="/zoeken" class="filters">
+    <input type="hidden" name="q" value="{{ $q }}">
+    @foreach ($result['facets']['categories'] ?? [] as $category)
+        <label><input type="checkbox" name="category[]" value="{{ $category['slug'] }}" @checked(in_array($category['slug'], (array) request('category'), true))> {{ $category['name'] }} ({{ $category['count'] }})</label>
+    @endforeach
+    <label>Vanaf € <input type="number" name="min" min="0" step="1" value="{{ request('min') }}"></label>
+    <label>Tot € <input type="number" name="max" min="0" step="1" value="{{ request('max') }}"></label>
+    <label><input type="checkbox" name="inStock" value="1" @checked(request()->boolean('inStock'))> Op voorraad ({{ $result['facets']['inStock'] ?? 0 }})</label>
+    <label><input type="checkbox" name="onSale" value="1" @checked(request()->boolean('onSale'))> Aanbiedingen ({{ $result['facets']['onSale'] ?? 0 }})</label>
+    @foreach ($result['facets']['specs'] ?? [] as $spec)
+        <fieldset><legend>{{ $spec['label'] }}</legend>
+        @foreach ($spec['values'] as $value)
+            <label><input type="checkbox" name="specs[{{ $spec['label'] }}][]" value="{{ $value['value'] }}" @checked(in_array($value['value'], (array) data_get(request('specs'), $spec['label']), true))> {{ $value['value'] }} ({{ $value['count'] }})</label>
+        @endforeach
+        </fieldset>
+    @endforeach
+    <select name="sort">@foreach (['relevance' => 'Relevantie', 'price_asc' => 'Prijs oplopend', 'price_desc' => 'Prijs aflopend', 'newest' => 'Nieuwste', 'name' => 'Naam'] as $key => $label)<option value="{{ $key }}" @selected(request('sort', 'relevance') === $key)>{{ $label }}</option>@endforeach</select>
+    <button>Filter</button>
+</form>
+
+<p role="status">{{ $result['total'] }} resultaten</p>
+<ul class="results">
+    @foreach ($result['products'] as $product)
+        <li><x-content::product-result :product="$product" :highlight="$q" /></li>
+    @endforeach
+</ul>
+{{-- paging: link to request()->fullUrlWithQuery(['page' => $page + 1]) while $page < $pages --}}
+```
+
+Rules: validate the browser values on the server like any input; `search()` is not cached by default (`['cache' => true]` keeps an answer 30 seconds under the `products` tag); a term over 100
+characters, more than 20 categories, 50 specification values or an invalid sort is a `ContentException` 400 (status 400, not an outage). The `specs` filter uses the label and value exactly as in
+`facets.specs` (upper and lower case do not matter). Put the results page in the sitemap or `noindex` it as you prefer; the pages of results are separate URLs. Server side only:
+`$content->products->search([...], ['clientIp' => $ip])` (JS SDK: `client.products.search()`); do not call the Hub from the browser.
+
 ### Media and images
 
 `<x-content::image :media="$media" sizes="(min-width: 768px) 50vw, 100vw" formats="avif,webp" :eager="true" alt="" />` renders `<img srcset>` or `<picture>`
@@ -2008,7 +2116,7 @@ above the fold. Plain URLs: `$content->mediaUrl($id)`, `$content->assetUrl($path
 ### Blade components (namespace `content::`)
 
 `head` and `scripts` (the layout, A5), `meta`, `body-end`, `analytics` (see Analytics), `errors` (see Error monitoring), `article-body` (prints `bodyHtml` unescaped: safe only for HTML from Content, which sanitizes on save; never pass other HTML), `page-blocks`,
-`image`, `form`, `address-field` (see Address autocomplete), `begin-checkout`, `appointment-booked`, `purchase` (see "Conversion events"). Override a block type with your own view: `:views="['articleList' => 'blocks.articles']"` or `config('content.blocks')`; your view receives
+`image`, `form`, `address-field` (see Address autocomplete), `product-search` and `product-result` (see Product search), `begin-checkout`, `appointment-booked`, `purchase` (see "Conversion events"). Override a block type with your own view: `:views="['articleList' => 'blocks.articles']"` or `config('content.blocks')`; your view receives
 `$block`, `$index`, `$baseUrl`, `$resolve($mediaId)`. The `articleList` block only says what to show: fetch the articles in your view. The cookie banner is part of `scripts` (A10); an own
 banner is built on `getConsentConfig()` / `recordConsent()` ("Cookiebanner: the consent contract").
 

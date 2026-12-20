@@ -42,6 +42,104 @@ final class Products
     }
 
     /**
+     * Search and filter the ACTIVE products, fast enough for type-ahead (`GET /api/v1/products/search`; modules `products` and `search`, scope
+     * `products:read`, so any token works). Every result carries what a list needs (photo, name, price, compare-at price, discount percentage,
+     * stock, specifications), so a second request per product is not needed. The Hub searches in Meilisearch and falls back to the database on its own.
+     *
+     * Parameters (all optional; wrong values give a 400 `ContentException`):
+     * - `q` search term, 100 characters at most; empty = browse with filters only
+     * - `locale` only products in this language (`nl`, `en-gb`)
+     * - `category` slug or id, a string or a list (max 20, more than one = OR, sub categories count)
+     * - `specs` a list of `label|value` strings, or a map `label => value|list of values` (`['Merk' => ['AMD', 'Intel'], 'Socket' => 'AM5']`, the same label = OR, different labels = AND)
+     * - `minPriceCents`, `maxPriceCents` bounds (inclusive) on `priceFromCents`
+     * - `inStock`, `onSale` `true` = only those (`false` = no filter)
+     * - `sort` `relevance` (default), `price_asc`, `price_desc`, `newest`, `name`
+     * - `limit` 1 to 50 (default 20), `offset` 0 to 1000
+     * - `facets` `true` = also compute `facets` (otherwise `facets` is null)
+     * - `suggest` `true` = searching while typing: the same answer, but not counted in the search statistics
+     *
+     * The visitor's IP goes to the Hub as `X-FSC-Client-Ip` (option `clientIp`, else the configured IP; server token only) so the Hub rate limits
+     * per visitor. The answer is NOT cached by default (price, stock and every typed prefix would fill the cache for nothing): pass
+     * `['cache' => true]` to keep it for `ttl` seconds (default 30) under the `products` tag.
+     *
+     * @param array{q?: string, locale?: string, category?: string|list<string>, specs?: list<string>|array<string, string|list<string>>, minPriceCents?: int, maxPriceCents?: int, inStock?: bool, onSale?: bool, sort?: string, limit?: int, offset?: int, facets?: bool, suggest?: bool} $params
+     * @param array{clientIp?: string, timeoutMs?: int, cache?: bool, ttl?: int} $options
+     * @return array{query: string, total: int, limit: int, offset: int, engine: string, products: list<array<string, mixed>>, facets: array<string, mixed>|null, discounts: list<array<string, mixed>>}
+     *         `products[]`: id, slug, locale, name, summary (plain text, 300 characters at most), path, image (`{id, url, alt, width, height}` or null), currency,
+     *         pricesIncludeVat, vatRate, priceFromCents, priceToCents, compareAtPriceCents, discountPercent, inStock, variantCount, variants, categories, specs,
+     *         rating (`{average, count}` or null), sortOrder, createdAt, updatedAt
+     */
+    public function search(array $params = [], array $options = []): array
+    {
+        $ip = $this->ctx->visitorIp($options['clientIp'] ?? null);
+        $cache = ($options['cache'] ?? false) === true;
+        $callOptions = Arr::pick($options, ['timeoutMs']) + ['cache' => $cache];
+
+        if ($cache) {
+            $callOptions['ttl'] = (int) ($options['ttl'] ?? 30);
+        }
+
+        $data = $this->ctx->execute([
+            'path' => '/products/search',
+            'tags' => [Tags::PRODUCTS],
+            'query' => self::searchQuery($params),
+            'headers' => $ip !== null ? ['X-FSC-Client-Ip' => $ip] : null,
+            'options' => $callOptions,
+        ])->data;
+
+        $data = is_array($data) ? $data : [];
+        $data['products'] = is_array($data['products'] ?? null) ? array_values($data['products']) : [];
+        $data['discounts'] = is_array($data['discounts'] ?? null) ? array_values($data['discounts']) : [];
+        $data['facets'] = is_array($data['facets'] ?? null) ? $data['facets'] : null;
+
+        return $data;
+    }
+
+    /**
+     * The query of {@see self::search()}: lists become repeated parameters, a specs map becomes `label|value` strings, `false` flags are left out.
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    public static function searchQuery(array $params): array
+    {
+        $category = $params['category'] ?? null;
+        $specs = [];
+
+        foreach ((array) ($params['specs'] ?? []) as $label => $value) {
+            if (is_int($label)) {
+                $specs[] = $value;
+
+                continue;
+            }
+
+            foreach ((array) $value as $one) {
+                $specs[] = $label . '|' . $one;
+            }
+        }
+
+        $query = [
+            'q' => $params['q'] ?? null,
+            'locale' => $params['locale'] ?? null,
+            'category' => is_array($category) ? array_values($category) : $category,
+            'specs' => $specs,
+            'minPriceCents' => $params['minPriceCents'] ?? null,
+            'maxPriceCents' => $params['maxPriceCents'] ?? null,
+            'sort' => $params['sort'] ?? null,
+            'limit' => $params['limit'] ?? null,
+            'offset' => $params['offset'] ?? null,
+        ];
+
+        foreach (['inStock', 'onSale', 'facets', 'suggest'] as $flag) {
+            if (($params[$flag] ?? false) === true) {
+                $query[$flag] = '1';
+            }
+        }
+
+        return $query;
+    }
+
+    /**
      * Product ids for "you might also like", ranked in the Hub (FullStack Intelligence): the hot topics of the consenting visitor first, then the
      * best sellers of the last 30 days, then the newest products. Only active products that can be bought. Needs a SERVER token; a pub token gets
      * a 403. Nothing is written and the answer holds no personal data.

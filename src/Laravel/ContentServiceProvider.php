@@ -216,6 +216,10 @@ final class ContentServiceProvider extends ServiceProvider
             self::registerAddressRoutes();
         }
 
+        if ($this->app['config']->get('content.product_search.enabled', true)) {
+            self::registerProductSearchRoutes();
+        }
+
         if ($this->app['config']->get('content.errors.enabled', true)) {
             self::registerErrorRoutes();
             $this->callAfterResolving(ExceptionHandler::class, function (object $handler): void {
@@ -352,6 +356,19 @@ final class ContentServiceProvider extends ServiceProvider
         Route::get($prefix . '/lookup', [AddressController::class, 'lookup'])->name('content.address.lookup');
         Route::get($prefix . '/field.js', [AddressController::class, 'script'])->name('content.address.script');
         Route::get($prefix . '/field.css', [AddressController::class, 'styles'])->name('content.address.styles');
+    }
+
+    /**
+     * The product search routes under `content.product_search.path` (default `_fsc/products`): `GET search`, `GET field.js` and `GET field.css`, the target of
+     * `<x-content::product-search>`. No middleware group: no session, cookies or CSRF. Called for you when `content.product_search.enabled` is on (the default).
+     */
+    public static function registerProductSearchRoutes(): void
+    {
+        $prefix = trim((string) app('config')->get('content.product_search.path', '_fsc/products'), '/') ?: '_fsc/products';
+
+        Route::get($prefix . '/search', [ProductSearchController::class, 'search'])->name('content.products.search');
+        Route::get($prefix . '/field.js', [ProductSearchController::class, 'script'])->name('content.products.script');
+        Route::get($prefix . '/field.css', [ProductSearchController::class, 'styles'])->name('content.products.styles');
     }
 
     /**

@@ -379,6 +379,20 @@ Three components print one hidden marker; the analytics helper (`<x-content::ana
 
 A reference (booking id, order number) also makes the event once per browser session, so a reload does not count twice. Details and the JS calls for custom sites: `AGENTS.md`, "Conversion events".
 
+## Product search (webshop)
+
+Needs the modules `products` and `search` and the Hub release with `GET /api/v1/products/search`. `$content->products->search(['q' => 'ryzen', 'category' => ['processors'],
+'specs' => ['Merk' => ['AMD', 'Intel']], 'inStock' => true, 'sort' => 'price_asc', 'limit' => 20, 'facets' => true], ['clientIp' => $ip])` returns products with photo, price,
+compare-at price, discount percentage, stock and specifications, plus facets for a filter column (not cached unless you pass `['cache' => true]`). In Laravel:
+
+```blade
+<x-content::product-search action="/zoeken" />   {{-- a plain GET form; with JavaScript a list drops down while typing --}}
+<x-content::product-result :product="$product" highlight="ryzen" />   {{-- one result line, for your own results page --}}
+```
+
+The browser asks this site (`/_fsc/products/search`), never the Hub. When the Hub does not know product search (404) or the modules are off the field simply stays a
+search form that submits to your results page. A ready results page with filters (categories, price, stock, offers, specifications) is in `AGENTS.md`, "Product search".
+
 ## Site standards (module `site`)
 
 Two components that belong in every layout, also while the module is off (then they render nothing):

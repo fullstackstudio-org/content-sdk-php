@@ -22,4 +22,15 @@ return [
             'functional' => 'Functioneel',
         ],
     ],
+    'product_search' => [
+        'label' => 'Zoek producten',
+        'placeholder' => 'Zoek producten',
+        'submit' => 'Zoeken',
+        'allResults' => 'Alle resultaten ({count})',
+        'results' => '{count} resultaten',
+        'noResults' => 'Geen producten gevonden',
+        'from' => 'vanaf',
+        'outOfStock' => 'Niet leverbaar',
+        'was' => 'Was',
+    ],
 ];

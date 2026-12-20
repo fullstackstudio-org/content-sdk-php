@@ -290,6 +290,19 @@ return [
         'rate_limit' => (int) env('FSC_ADDRESS_RATE_LIMIT', 120),
     ],
 
+    /*
+     * Product search while typing (`<x-content::product-search>`, needs the Hub modules `products` and `search`). The browser asks this site (`path`), the
+     * site asks the Hub with the server token, so no token is exposed. `ip_header`: the header with the visitor IP behind your proxy (Cloudflare:
+     * `cf-connecting-ip`), only a header your proxy overwrites; null = the IP Laravel sees. `rate_limit`: requests per visitor IP per minute.
+     * Off = no routes: the component stays a plain search form that submits to its results page.
+     */
+    'product_search' => [
+        'enabled' => (bool) env('FSC_PRODUCT_SEARCH_ENABLED', true),
+        'path' => env('FSC_PRODUCT_SEARCH_PATH', '_fsc/products'),
+        'ip_header' => env('FSC_IP_HEADER', 'cf-connecting-ip'),
+        'rate_limit' => (int) env('FSC_PRODUCT_SEARCH_RATE_LIMIT', 240),
+    ],
+
     /**
      * Error monitoring (GlitchTip) through the Content module `errors`. Nothing to set when the module is on: the SDK fetches the DSNs from
      * Content (`GET /api/v1/project/errors`, cached `config_ttl` seconds) and reports backend exceptions through Laravel's exception handler.

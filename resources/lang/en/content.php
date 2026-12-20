@@ -22,4 +22,15 @@ return [
             'functional' => 'Functional',
         ],
     ],
+    'product_search' => [
+        'label' => 'Search products',
+        'placeholder' => 'Search products',
+        'submit' => 'Search',
+        'allResults' => 'All results ({count})',
+        'results' => '{count} results',
+        'noResults' => 'No products found',
+        'from' => 'from',
+        'outOfStock' => 'Out of stock',
+        'was' => 'Was',
+    ],
 ];
