@@ -54,8 +54,9 @@ final class ProductSearchTest extends LaravelTestCase
         return [
             'query' => 'ryzen', 'total' => 3, 'limit' => 6, 'offset' => 0, 'engine' => 'meilisearch', 'products' => $products ?? [self::product()],
             'facets' => ['categories' => [
-                ['id' => 'a', 'slug' => 'moederborden', 'name' => 'Moederborden', 'parentId' => null, 'count' => 1],
-                ['id' => 'c41e', 'slug' => 'processors', 'name' => 'Processors', 'parentId' => null, 'count' => 2],
+                ['id' => 'p', 'slug' => 'componenten', 'name' => 'Componenten', 'parentId' => null, 'count' => 3],
+                ['id' => 'a', 'slug' => 'moederborden', 'name' => 'Moederborden', 'parentId' => 'p', 'count' => 1],
+                ['id' => 'c41e', 'slug' => 'processors', 'name' => 'Processors', 'parentId' => 'p', 'count' => 2],
                 ['id' => 'z', 'slug' => 'leeg', 'name' => 'Leeg', 'parentId' => null, 'count' => 0],
             ], 'price' => ['min' => 1, 'max' => 2], 'inStock' => 1, 'onSale' => 1, 'specs' => []],
             'discounts' => [],
@@ -113,7 +114,7 @@ final class ProductSearchTest extends LaravelTestCase
     public function testAHubOutageGivesAnEmptyAnswerNeverAnErrorPage(): void
     {
         $this->content->queue(FakeTransport::json(['modules' => ['products', 'search']]), FakeTransport::json(['error' => ['code' => 'internal_error', 'message' => 'boom at /srv/app.php']], 500));
-        $response = $this->get('/_fsc/products/search?q=ryzen')->assertOk()->assertExactJson(['enabled' => true, 'query' => 'ryzen', 'total' => 0, 'products' => [], 'categories' => []]);
+        $response = $this->get('/_fsc/products/search?q=ryzen')->assertOk()->assertExactJson(['enabled' => true, 'unavailable' => true, 'query' => 'ryzen', 'total' => 0, 'products' => [], 'categories' => []]);
 
         self::assertSame('no-store, private', $response->headers->get('Cache-Control'));
         self::assertStringNotContainsString('boom', (string) $response->getContent());

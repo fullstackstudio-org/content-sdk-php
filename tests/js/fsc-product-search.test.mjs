@@ -312,6 +312,24 @@ describe('fsc-product-search.js', () => {
         expect(dom.list.hidden).toBe(true);
     });
 
+    it('closes instead of saying "nothing found" when the Hub did not answer', async () => {
+        const dom = build();
+        const ctx = run(dom, () => ({ enabled: true, unavailable: true, total: 0, products: [], categories: [] }));
+
+        type(dom, ctx, 'ryzen');
+        ctx.timer();
+        await ctx.flush();
+
+        expect(dom.list.hidden).toBe(true);
+        expect(dom.list.textContent).not.toContain('Geen producten');
+
+        // Not remembered: the next time the same term is asked again.
+        type(dom, ctx, 'ryze');
+        type(dom, ctx, 'ryzen');
+        ctx.timer();
+        expect(ctx.requests.length).toBe(2);
+    });
+
     it('turns itself off when the route answers enabled:false', async () => {
         const dom = build();
         const ctx = run(dom, () => ({ enabled: false }));

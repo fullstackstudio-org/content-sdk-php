@@ -107,13 +107,19 @@ final class ProductSearchController
         return $this->asset('fsc-product-search.css', 'text/css');
     }
 
-    /** At most three categories of the matching products, the biggest first; only a name and a slug leave the site. */
+    /** At most three categories of the matching products, the deepest ones, the biggest first; only a name and a slug leave the site. */
     private function categories(mixed $facets): array
     {
         $rows = is_array($facets) && is_array($facets['categories'] ?? null) ? $facets['categories'] : [];
         $out = [];
+        // The counts include every parent, so a parent would always win from the category that says more.
+        $parents = array_filter(array_column(array_filter($rows, static fn (mixed $row): bool => is_array($row) && is_int($row['count'] ?? null) && $row['count'] > 0), 'parentId'), 'is_string');
 
         foreach ($rows as $row) {
+            if (is_array($row) && in_array($row['id'] ?? null, $parents, true)) {
+                continue;
+            }
+
             if (!is_array($row) || !is_string($row['name'] ?? null) || !is_string($row['slug'] ?? null) || !is_int($row['count'] ?? null) || $row['count'] < 1
                 || preg_match('/^[A-Za-z0-9._-]{1,100}$/D', $row['slug']) !== 1) {
                 continue;
@@ -139,9 +145,10 @@ final class ProductSearchController
         return !is_array($modules) || (in_array('products', $modules, true) && in_array('search', $modules, true));
     }
 
+    /** The Hub did not answer: `unavailable`, so the field closes instead of claiming that nothing was found. */
     private function empty(string $query): Response
     {
-        return $this->json(['enabled' => true, 'query' => $query, 'total' => 0, 'products' => [], 'categories' => []]);
+        return $this->json(['enabled' => true, 'unavailable' => true, 'query' => $query, 'total' => 0, 'products' => [], 'categories' => []]);
     }
 
     private function tooMany(Request $request): bool

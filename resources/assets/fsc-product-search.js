@@ -433,7 +433,7 @@
                         return;
                     }
 
-                    if (!data || typeof data !== "object") {
+                    if (!data || typeof data !== "object" || data.unavailable === true) {
                         closeList();
 
                         return;
