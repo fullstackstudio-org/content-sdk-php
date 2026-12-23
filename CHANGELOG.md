@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.35.1 (2026-12-24)
+
+- Consent loader (`fsc-code.js`): revoking a category now also removes the first-party cookies its code left (`_ga`, `_ga_*`, `_gid`, `_gat*` for analytics; `_gcl_*`, `_fbp`, `_fbc` for marketing) and sets `ga-disable-<id>` so a running Google tag does not write them again. Before, tracking stopped on the next page but the cookies stayed. Without a choice nothing is touched, and a map such as `{marketing: true}` only revokes the categories it names as `false`. A choice for all categories (`choice`, `categories`, a list, `declined`) also stops own code that was not activated yet.
+
 ## 0.35.0 (2026-12-20)
 
 Product search for webshops. Needs the Hub release with `GET /api/v1/products/search` (modules `products` and `search`). On an older Hub (404) the search field stays a plain form that submits to the results page and the list never shows; nothing breaks.

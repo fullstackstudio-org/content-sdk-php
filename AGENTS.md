@@ -1790,7 +1790,9 @@ window.dispatchEvent(new CustomEvent('fsc:consent', { detail: choice })); // thi
   `{analytics: true, marketing: false, preferences: true}`, `'accepted'`/`'all'`/`true` (everything), `'declined'`/`'necessary'`/`'none'`/`false`
   (nothing), also as JSON text. Unknown categories do not count.
 - No cookie: the choice lives only in `localStorage` (the server always renders the same HTML; the browser decides). No choice = only `necessary`.
-- Revoking works from the next page: code that already ran cannot be unloaded. Reload the page after revoking if needed.
+- Revoking: the loader removes the first-party cookies of the revoked category at once (since 0.35.1: `_ga`, `_ga_*`, `_gid`, `_gat*` for analytics;
+  `_gcl_*`, `_fbp`, `_fbc` for marketing) and stops Google Analytics through `ga-disable-<id>`. Other code that already ran cannot be unloaded and stops
+  on the next page. A site that loads GA4 in its own layout instead of a Hub snippet must remove these cookies itself.
 - Record the choice as proof: `recordConsent(['choice' => ..., 'categories' => [...]], ['clientIp' => ..., 'userAgent' => ...])` from your own route
   (`POST /api/v1/consent`). The categories the banner must offer come from `getConsentConfig()['categories']`.
 - Own code with `document.write` does not work after consent (the page has loaded by then); use the vendor's async snippet.

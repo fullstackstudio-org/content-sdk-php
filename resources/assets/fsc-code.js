@@ -10,8 +10,10 @@
  * Consent is read from `localStorage[key]` (default `fsc-consent`, the same key the analytics helper reads) and from the `window`
  * event `event` (default `fsc:consent`). Understood: `accepted`/`all`/`true` (every category), `declined`/`necessary`/`none`/`false`
  * (none), `{categories: [...]}`, `{choice: 'all'|'none'|'custom', categories}`, `{analytics: true, marketing: false, ...}`
- * (`statistics` counts as analytics), a list, and the same as JSON text. Granting is one-way within a page view: code that ran cannot
- * be unloaded, a revoked choice applies from the next page. Idempotent: a second copy on the page only scans again. An element with
+ * (`statistics` counts as analytics), a list, and the same as JSON text. Code that ran cannot be unloaded, so a revoked choice stops new
+ * code at once and running code from the next page. A stored or announced choice WITHOUT a category also removes the first-party cookies
+ * its code left (`_ga`, `_ga_*`, `_gid`, `_gat*` for analytics; `_gcl_*`, `_fbp`, `_fbc` for marketing) and sets Google's `ga-disable-<id>`,
+ * so a running tag does not write them again. Without a choice nothing is touched. Idempotent: a second copy on the page only scans again. An element with
  * `data-fsc-code-placeholder` right before a template is removed when that template is activated.
  */
 (function (w, d) {
@@ -27,11 +29,11 @@
             if (v.choice === 'none') return [];
             if (Array.isArray(v.categories)) return cats(v.categories);
             if ('accepted' in v && typeof v.accepted !== 'object') return cats(v.accepted);
-            var r = [], f = false;
+            var r = [], f = false; r.no = [];
             for (var i = 0; i < c.all.length; i++) {
                 var k = c.all[i], b = v[k];
                 if (k === 'analytics' && typeof b !== 'boolean') b = v.statistics;
-                if (typeof b === 'boolean') { f = true; if (b) r.push(k); }
+                if (typeof b === 'boolean') { f = true; (b ? r : r.no).push(k); }
             }
             return f ? r : null;
         }
@@ -86,10 +88,29 @@
         var l = d.querySelectorAll('template[data-fsc-code]');
         for (var i = 0; i < l.length; i++) if (ok[l[i].getAttribute('data-consent')] === true) on(l[i]);
     }
+    var left = { analytics: /^_(ga|gid|ga_.+|gat.*)$/, marketing: /^_(gcl_.+|fbp|fbc)$/ }, off = [];
+    function forget(k) {
+        if (!left[k]) return;
+        try {
+            var jar = String(d.cookie || '').split('; '), host = String((w.location || {}).hostname || '').split('.');
+            for (var i = 0; i < jar.length; i++) {
+                var name = jar[i].split('=')[0], dead = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+                if (!left[k].test(name)) continue;
+                if (name.indexOf('_ga_') === 0) { var id = 'ga-disable-G-' + name.slice(4); w[id] = true; off.push(id); }
+                d.cookie = dead;
+                for (var j = 0; j < host.length - 1; j++) d.cookie = dead + '; domain=.' + host.slice(j).join('.');
+            }
+        } catch (e) {}
+    }
     function grant(v) {
         var r = cats(v);
         if (!r) return;
-        for (var i = 0; i < r.length; i++) if (c.all.indexOf(r[i]) !== -1) ok[r[i]] = true;
+        for (var i = 0; i < c.all.length; i++) {
+            var k = c.all[i];
+            if (r.indexOf(k) !== -1) { ok[k] = true; if (k === 'analytics') while (off.length) w[off.pop()] = false; }
+            // `{marketing: true}` says nothing about analytics: only a category it names as false is revoked.
+            else if (!r.no || r.no.indexOf(k) !== -1) { ok[k] = false; forget(k); }
+        }
         scan();
     }
     try { grant(w.localStorage.getItem(c.key)); } catch (e) {}

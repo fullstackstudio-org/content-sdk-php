@@ -55,7 +55,23 @@ function template(consent, children) {
     return t;
 }
 
-function page({ stored = null, templates = [], nonce = 'n0nce' } = {}) {
+/** A cookie jar like the browser's: a cookie is only removed by the exact domain it was set with. */
+function jar(cookies) {
+    const items = cookies.map(([name, domain]) => ({ name, domain }));
+    return {
+        names: () => items.map((c) => c.name),
+        get: () => items.map((c) => c.name + '=1').join('; '),
+        set(value) {
+            const [pair, ...attrs] = value.split('; ');
+            const domain = (attrs.find((a) => a.startsWith('domain=')) || 'domain=').slice(7);
+            const i = items.findIndex((c) => c.name === pair.split('=')[0] && c.domain === domain);
+            if (i !== -1 && attrs.some((a) => a.includes('1970'))) items.splice(i, 1);
+        },
+    };
+}
+
+function page({ stored = null, templates = [], nonce = 'n0nce', cookies = [], hostname = 'www.site.nl' } = {}) {
+    const store = jar(cookies);
     const body = node('body', {}, '', templates);
     const created = [];
     const timers = [];
@@ -69,8 +85,11 @@ function page({ stored = null, templates = [], nonce = 'n0nce' } = {}) {
         importNode(content) { const f = node('#fragment', {}, '', content.children.map(clone)); return f; },
         querySelectorAll(selector) { return selector === 'template[data-fsc-code]' ? body.children.filter((c) => c.tagName === 'TEMPLATE' && c.hasAttribute('data-fsc-code')) : []; },
         addEventListener() {},
+        get cookie() { return store.get(); },
+        set cookie(value) { store.set(value); },
     };
     const window = {
+        location: { hostname },
         setTimeout(fn, ms) { timers.push([fn, ms]); return timers.length; },
         localStorage: storage,
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
@@ -78,7 +97,7 @@ function page({ stored = null, templates = [], nonce = 'n0nce' } = {}) {
         listeners,
     };
     const run = () => vm.runInNewContext(LOADER, { window, document });
-    return { body, window, document, run, created, timers };
+    return { body, window, document, run, created, timers, cookies: store.names };
 }
 
 const scripts = (body) => body.children.filter((c) => c.tagName === 'SCRIPT');
@@ -234,4 +253,40 @@ test('click events: tel, mailto and WhatsApp without query; nothing for other li
         ['contact-click', { kind: 'whatsapp', href: 'https://wa.me/31612345678' }],
         ['contact-click', { kind: 'whatsapp', href: 'https://api.whatsapp.com/send' }],
     ]);
+});
+
+const LEFT = [['_ga', '.site.nl'], ['_ga_ABC123', '.site.nl'], ['_gid', ''], ['_gcl_au', '.www.site.nl'], ['_fbp', '.site.nl'], ['session', ''], ['_gallery', '']];
+
+test('revoking removes the cookies of that category, stops the running tag, and accepting again releases it', () => {
+    const p = page({ stored: 'accepted', cookies: LEFT });
+    p.run();
+    assert.equal(p.cookies().length, LEFT.length);
+    p.window.dispatch('fsc:consent', { choice: 'custom', categories: ['marketing'] });
+    assert.deepEqual(p.cookies(), ['_gcl_au', '_fbp', 'session', '_gallery']);
+    assert.equal(p.window['ga-disable-G-ABC123'], true);
+    p.window.dispatch('fsc:consent', { choice: 'none' });
+    assert.deepEqual(p.cookies(), ['session', '_gallery']);
+    p.window.dispatch('fsc:consent', { choice: 'all' });
+    assert.equal(p.window['ga-disable-G-ABC123'], false);
+});
+
+test('a stored refusal cleans up on the next page; no choice, garbage or another category touches nothing', () => {
+    const refused = page({ stored: '{"choice":"none"}', cookies: LEFT });
+    refused.run();
+    assert.deepEqual(refused.cookies(), ['session', '_gallery']);
+    for (const stored of [null, 'garbage']) {
+        const p = page({ stored, cookies: LEFT });
+        p.run();
+        p.window.dispatch('fsc:consent', { marketing: true });
+        assert.equal(p.cookies().length, LEFT.length);
+    }
+});
+
+test('code that was not activated yet stays out after revoking', () => {
+    const p = page({ stored: 'accepted' });
+    p.run();
+    p.window.dispatch('fsc:consent', 'declined');
+    p.body.children.push(...standardTemplates());
+    p.window.fscCode.scan();
+    assert.deepEqual(remaining(p.body), ['analytics', 'marketing']);
 });
